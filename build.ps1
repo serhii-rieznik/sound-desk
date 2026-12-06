@@ -31,7 +31,8 @@ $intermediate = Join-Path $build "obj\x64\$Configuration"
 $buildOptions = @()
 if ($Portable) {
     $intermediate = Join-Path $build "obj\x64\portable\$Configuration"
-    $buildOptions = @('-p:WindowsPackageType=None', '-p:AppxPackage=false', '-p:WindowsAppSDKSelfContained=true',
+    $buildOptions = @('-p:WindowsPackageType=None', '-p:AppxPackage=false', '-p:WindowsAppSDKSelfContained=false',
+        '-p:WindowsAppSDKBootstrapAutoInitializeOptions_OnNoMatch_ShowUI=true',
         "-p:PortableLayout=$layout")
 }
 & $msbuild $project -restore -p:RestorePackagesConfig=true "-p:Configuration=$Configuration" -p:Platform=x64 `
@@ -57,9 +58,6 @@ if ($Portable) {
     $priRoot = (New-Item -ItemType Directory (Join-Path $build "pri-$buildId")).FullName
     Copy-Item -LiteralPath $assets -Destination $priRoot -Recurse
     Copy-Item -LiteralPath (Join-Path $layout 'App.xbf'),(Join-Path $layout 'MainWindow.xbf') -Destination $priRoot
-    # Unpackaged XAML looks up WinUI resources in the app index. Index the SDK's PRIs
-    # alongside the app files, excluding the SDK's loose copies of indexed assets.
-    Get-ChildItem -LiteralPath $layout -Filter '*.pri' -File | Copy-Item -Destination $priRoot
 } else {
     $manifest = Join-Path $layout 'AppxManifest.xml'
     Copy-Item -LiteralPath $sourceManifest -Destination $manifest
@@ -88,19 +86,23 @@ if ($LASTEXITCODE) { throw 'Could not index Sound Desk resources.' }
 $configurationSuffix = if ($Configuration -eq 'Debug') { '_Debug' } else { '' }
 if ($Portable) {
     $nugetConfig = [xml](Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'packages.config'))
-    foreach ($component in 'Runtime', 'WinUI') {
-        $sdkPackage = $nugetConfig.packages.package | Where-Object id -eq "Microsoft.WindowsAppSDK.$component"
-        $packageDirectory = Join-Path $PSScriptRoot "packages\$($sdkPackage.id).$($sdkPackage.version)"
-        Copy-Item -LiteralPath (Join-Path $packageDirectory 'license.txt') `
-            -Destination (Join-Path $layout "WindowsAppSDK-$component-License.txt")
-        Copy-Item -LiteralPath (Join-Path $packageDirectory 'NOTICE.txt') `
-            -Destination (Join-Path $layout "WindowsAppSDK-$component-Notice.txt")
-    }
+    $sdkPackage = $nugetConfig.packages.package | Where-Object id -eq 'Microsoft.WindowsAppSDK.Runtime'
+    $packageDirectory = Join-Path $PSScriptRoot "packages\$($sdkPackage.id).$($sdkPackage.version)"
+    $archiveRoot = (New-Item -ItemType Directory (Join-Path $build "launcher-$buildId")).FullName
+    $appDirectory = (New-Item -ItemType Directory (Join-Path $archiveRoot 'SoundDesk')).FullName
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Start Sound Desk.cmd') -Destination $archiveRoot
+    Copy-Item -LiteralPath (Join-Path $packageDirectory 'license.txt') -Destination (Join-Path $appDirectory 'WindowsAppSDK-License.txt')
+    Copy-Item -LiteralPath (Join-Path $packageDirectory 'NOTICE.txt') -Destination (Join-Path $appDirectory 'WindowsAppSDK-Notice.txt')
+
+    $appFiles = @('SoundDesk.exe','Microsoft.WindowsAppRuntime.Bootstrap.dll','App.xbf','MainWindow.xbf',
+        'resources.pri','Assets','ThirdPartyNotices.txt','FFmpeg-LGPL-2.1.txt','build-ffmpeg.ps1')
+    Copy-Item -LiteralPath ($appFiles | ForEach-Object { Join-Path $layout $_ }) -Destination $appDirectory -Recurse
+    Copy-Item -LiteralPath $ffmpegLibraries -Destination $appDirectory
 
     $zip = Join-Path $packages "SoundDesk_${version}_x64_Portable$configurationSuffix.zip"
     $pendingZip = Join-Path $packages "SoundDesk_${version}_$buildId.zip"
     try {
-        $files = Get-ChildItem -LiteralPath $layout | Where-Object Name -NotIn 'SoundDesk.pdb', 'SoundDesk.lib', 'SoundDesk.exp'
+        $files = Get-ChildItem -LiteralPath $archiveRoot
         Compress-Archive -LiteralPath $files.FullName -DestinationPath $pendingZip
         Move-Item -LiteralPath $pendingZip -Destination $zip -Force
     } finally {
