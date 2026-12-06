@@ -1,0 +1,83 @@
+#pragma once
+
+#include "MainWindow.g.h"
+#include "Player.h"
+#include "Spectrum.h"
+#include "Waveform.h"
+
+#include <optional>
+
+namespace winrt::SoundDesk::implementation {
+
+struct MainWindow : MainWindowT<MainWindow> {
+    MainWindow();
+    void open_file(std::wstring path);
+
+    void open_click(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::RoutedEventArgs&);
+    void open_shortcut(const Microsoft::UI::Xaml::Input::KeyboardAccelerator&,
+        const Microsoft::UI::Xaml::Input::KeyboardAcceleratorInvokedEventArgs& args);
+    void play_click(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::RoutedEventArgs&);
+    void mute_click(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::RoutedEventArgs&);
+    void volume_changed(const Windows::Foundation::IInspectable&,
+        const Microsoft::UI::Xaml::Controls::Primitives::RangeBaseValueChangedEventArgs& args);
+    void seek_changed(const Windows::Foundation::IInspectable&,
+        const Microsoft::UI::Xaml::Controls::Primitives::RangeBaseValueChangedEventArgs& args);
+    void drag_over(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::DragEventArgs& args);
+    fire_and_forget drop_file(const Windows::Foundation::IInspectable&, Microsoft::UI::Xaml::DragEventArgs args);
+    void resize_plot(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::SizeChangedEventArgs&);
+    void switch_plot(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::RoutedEventArgs&);
+    void plot_pressed(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::Input::PointerRoutedEventArgs& args);
+    void plot_moved(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::Input::PointerRoutedEventArgs& args);
+    void plot_released(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::Input::PointerRoutedEventArgs& args);
+    void plot_capture_lost(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::Input::PointerRoutedEventArgs& args);
+
+private:
+    void choose_file();
+    std::function<void()> refresh_callback();
+    void update_visibility();
+    void refresh();
+    void animate();
+    void update_spectrum(bool playing);
+    void update_timeline(double position);
+    void draw_axes();
+    void draw_spectrum();
+    void draw_waveform();
+    void update_playhead(double position);
+    void commit_seek(double position);
+    void preview_seek(double x);
+    void update_colors();
+
+    sounddesk::Player _player;
+    sounddesk::WaveformLoader _waveform;
+    std::shared_ptr<const sounddesk::WaveformData> _waveform_data;
+    sounddesk::SpectrumAnalyzer _analyzer;
+    sounddesk::SpectrumFrame _frame;
+    sounddesk::SpectrumBands _levels{};
+    Microsoft::UI::Dispatching::DispatcherQueueTimer _timer{nullptr};
+    Microsoft::UI::Dispatching::DispatcherQueueTimer _seek_timer{nullptr};
+    Microsoft::UI::Xaml::XamlRoot::Changed_revoker _waveform_scale_changed;
+    winrt::event_token _window_changed{};
+    HWND _hwnd = nullptr;
+    uint64_t _session = 0;
+    uint64_t _file_request = 0;
+    int64_t _elapsed_second = 0;
+    std::optional<uint32_t> _plot_pointer;
+    bool _visible = false;
+    bool _closed = false;
+    bool _show_spectrum = false;
+    bool _mono_waveform = false;
+    bool _updating_seek = false;
+    bool _seek_pending = false;
+    double _seek_position = 0;
+    double _duration = 0;
+    double _mute_restore = 80;
+    std::wstring _ui_error;
+};
+
+}
+
+namespace winrt::SoundDesk::factory_implementation {
+
+struct MainWindow : MainWindowT<MainWindow, implementation::MainWindow> {};
+
+}

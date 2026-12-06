@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+    xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+    xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+    xmlns:desktop7="http://schemas.microsoft.com/appx/manifest/desktop/windows10/7"
+    xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+    IgnorableNamespaces="uap desktop7 rescap">
+    <Identity Name="SoundDesk.AudioPlayer" Publisher="CN=Sound Desk" Version="0.2.11.0" ProcessorArchitecture="x64" />
+    <Properties>
+        <DisplayName>Sound Desk</DisplayName>
+        <PublisherDisplayName>Sound Desk</PublisherDisplayName>
+        <Logo>Assets\StoreLogo.png</Logo>
+    </Properties>
+    <Dependencies>
+        <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0" />
+        <PackageDependency Name="Microsoft.WindowsAppRuntime.2" MinVersion="2.3.1.0"
+            Publisher="CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" />
+    </Dependencies>
+    <Resources>
+        <Resource Language="en-US" />
+    </Resources>
+    <Applications>
+        <Application Id="App" Executable="SoundDesk.exe" EntryPoint="Windows.FullTrustApplication">
+            <uap:VisualElements DisplayName="Sound Desk" Description="Audio player with a seekable waveform and live spectrum"
+                BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png"
+                Square44x44Logo="Assets\Square44x44Logo.png" />
+            <Extensions>
+                <uap:Extension Category="windows.fileTypeAssociation">
+                    <uap:FileTypeAssociation Name="sounddesk">
+                        <desktop7:Logo>Assets\SoundDeskAudio.ico</desktop7:Logo>
+                        <uap:SupportedFileTypes>
+                            <uap:FileType>.wav</uap:FileType>
+                            <uap:FileType>.mp3</uap:FileType>
+                            <uap:FileType>.aac</uap:FileType>
+                            <uap:FileType>.mpa</uap:FileType>
+                            <uap:FileType>.mp2</uap:FileType>
+                            <uap:FileType>.m4a</uap:FileType>
+                            <uap:FileType>.flac</uap:FileType>
+                            <uap:FileType>.ogg</uap:FileType>
+                            <uap:FileType>.opus</uap:FileType>
+                            <uap:FileType>.wma</uap:FileType>
+                            <uap:FileType>.aiff</uap:FileType>
+                            <uap:FileType>.mp4</uap:FileType>
+                            <uap:FileType>.mkv</uap:FileType>
+                            <uap:FileType>.webm</uap:FileType>
+                            <uap:FileType>.mov</uap:FileType>
+                        </uap:SupportedFileTypes>
+                    </uap:FileTypeAssociation>
+                </uap:Extension>
+            </Extensions>
+        </Application>
+    </Applications>
+    <Capabilities>
+        <rescap:Capability Name="runFullTrust" />
+    </Capabilities>
+</Package>

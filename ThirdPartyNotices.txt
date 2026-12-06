@@ -1,0 +1,5 @@
+Sound Desk uses FFmpeg 8.1.4 shared libraries under the GNU LGPL version 2.1 or later.
+See FFmpeg-LGPL-2.1.txt for the license text.
+
+Upstream source: https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz
+The libraries were built from this unmodified archive with build-ffmpeg.ps1.

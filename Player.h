@@ -1,0 +1,49 @@
+#pragma once
+
+#include "AudioTypes.h"
+
+#include <atomic>
+#include <condition_variable>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <thread>
+
+namespace sounddesk {
+
+struct Mp3SeekIndex;
+
+class Player {
+public:
+    Player();
+    explicit Player(std::function<void()> changed);
+    ~Player();
+
+    void open(std::wstring path);
+    void toggle();
+    void seek(double seconds);
+    void seek(double seconds, std::shared_ptr<const Mp3SeekIndex> index);
+    void volume(float gain);
+    void visualize(bool visible);
+    PlaybackSnapshot snapshot() const;
+    double position() const;
+    bool spectrum(SpectrumFrame& frame) const;
+
+private:
+    struct Session;
+
+    std::shared_ptr<Session> current() const;
+    void replace(std::wstring path, double position, bool playing, MediaInfo info, std::shared_ptr<const Mp3SeekIndex> index);
+    void run(std::stop_token stop);
+
+    mutable std::mutex _mutex;
+    std::condition_variable_any _requests;
+    std::shared_ptr<Session> _session;
+    uint64_t _serial = 0;
+    std::atomic<float> _gain{0.8f};
+    std::atomic_bool _visualize{true};
+    const std::function<void()> _on_changed;
+    std::jthread _worker;
+};
+
+}

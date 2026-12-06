@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Application
+    x:Class="SoundDesk.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+            </ResourceDictionary.MergedDictionaries>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="DeskBackground" Color="#242424" />
+                    <SolidColorBrush x:Key="PlotBackground" Color="#1A1A1A" />
+                    <SolidColorBrush x:Key="PlotGrid" Color="#383838" />
+                    <SolidColorBrush x:Key="PlotLine" Color="#71E2D6" />
+                    <SolidColorBrush x:Key="WaveformFillBrush" Color="#7571E2D6" />
+                    <SolidColorBrush x:Key="PlayheadBrush" Color="#F9CF82" />
+                    <LinearGradientBrush x:Key="PlotFillBrush" StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#7262D7CC" Offset="0" />
+                        <GradientStop Color="#094FBDCE" Offset="1" />
+                    </LinearGradientBrush>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="DeskBackground" Color="#F0F0F0" />
+                    <SolidColorBrush x:Key="PlotBackground" Color="#FAFAFA" />
+                    <SolidColorBrush x:Key="PlotGrid" Color="#D9D9D9" />
+                    <SolidColorBrush x:Key="PlotLine" Color="#007B70" />
+                    <SolidColorBrush x:Key="WaveformFillBrush" Color="#75007B70" />
+                    <SolidColorBrush x:Key="PlayheadBrush" Color="#9A4A08" />
+                    <LinearGradientBrush x:Key="PlotFillBrush" StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#55008F84" Offset="0" />
+                        <GradientStop Color="#09008F84" Offset="1" />
+                    </LinearGradientBrush>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="HighContrast">
+                    <SolidColorBrush x:Key="DeskBackground" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="PlotBackground" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="PlotGrid" Color="{ThemeResource SystemColorGrayTextColor}" />
+                    <SolidColorBrush x:Key="PlotLine" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="WaveformFillBrush" Color="{ThemeResource SystemColorWindowTextColor}" Opacity="0.46" />
+                    <SolidColorBrush x:Key="PlayheadBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="PlotFillBrush" Color="Transparent" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+            <Style x:Key="PlotGridLineStyle" TargetType="Line">
+                <Setter Property="Stroke" Value="{ThemeResource PlotGrid}" />
+                <Setter Property="StrokeThickness" Value="1" />
+            </Style>
+            <Style x:Key="PlotAxisLabelStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+                <Setter Property="FontSize" Value="10" />
+            </Style>
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>
