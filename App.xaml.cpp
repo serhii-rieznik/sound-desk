@@ -2,6 +2,7 @@
 #include "App.xaml.h"
 #include "MainWindow.xaml.h"
 
+#include <appmodel.h>
 #include <shellapi.h>
 #include <filesystem>
 
@@ -9,7 +10,9 @@ namespace winrt::SoundDesk::implementation {
 
 void App::OnLaunched(const Microsoft::UI::Xaml::LaunchActivatedEventArgs& args) {
     using namespace Microsoft::Windows::AppLifecycle;
-    const auto activation = AppInstance::GetCurrent().GetActivatedEventArgs();
+    UINT32 package_name_length = 0;
+    const bool unpackaged = (GetCurrentPackageFullName(&package_name_length, nullptr) == APPMODEL_ERROR_NO_PACKAGE);
+    const auto activation = unpackaged ? AppActivationArguments{ nullptr } : AppInstance::GetCurrent().GetActivatedEventArgs();
     const auto window = make_self<MainWindow>();
     _window = *window;
     _window.Activate();
@@ -22,7 +25,7 @@ void App::OnLaunched(const Microsoft::UI::Xaml::LaunchActivatedEventArgs& args) 
         return;
     }
 
-    hstring arguments = args.Arguments();
+    hstring arguments = unpackaged ? hstring{} : args.Arguments();
     if ((activation != nullptr) && arguments.empty() && (activation.Kind() == ExtendedActivationKind::Launch)) {
         const auto launch = activation.Data().try_as<Windows::ApplicationModel::Activation::ILaunchActivatedEventArgs>();
         if (launch != nullptr) {
@@ -33,8 +36,15 @@ void App::OnLaunched(const Microsoft::UI::Xaml::LaunchActivatedEventArgs& args) 
     int count = 0;
     LPWSTR* paths = CommandLineToArgvW(command.c_str(), &count);
     if (paths != nullptr) {
-        if ((count > 1) && std::filesystem::path(paths[1]).is_absolute()) {
-            window->open_file(paths[1]);
+        if (count > 1) {
+            std::filesystem::path path(paths[1]);
+            if (unpackaged && (path.empty() == false) && (path.is_absolute() == false)) {
+                std::error_code error;
+                path = std::filesystem::absolute(path, error);
+            }
+            if (path.is_absolute()) {
+                window->open_file(path.native());
+            }
         }
         LocalFree(paths);
     }

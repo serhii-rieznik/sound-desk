@@ -124,7 +124,7 @@ public static class SoundDeskIconAssets
         writer.Write(mask);
     }
 
-    static void WriteFileIcon(string path)
+    static void WriteIco(string path, Func<int, Bitmap> draw)
     {
         int[] sizes = { 16, 20, 24, 32, 40, 48, 64, 96, 128, 256 };
         using (var writer = new BinaryWriter(File.Create(path)))
@@ -137,7 +137,7 @@ public static class SoundDeskIconAssets
             for (int i = 0; i < sizes.Length; ++i)
             {
                 int size = sizes[i];
-                using (var bitmap = DrawFileIcon(size))
+                using (var bitmap = draw(size))
                 using (var frame = new BinaryWriter(new MemoryStream()))
                 {
                     WriteIcoFrame(frame, bitmap);
@@ -189,7 +189,8 @@ public static class SoundDeskIconAssets
             string suffix = scale == 100 ? ".png" : ".scale-" + scale + ".png";
             WriteAppIcon(Path.Combine(directory, "StoreLogo" + suffix), (50 * scale + 50) / 100, 4, true);
         }
-        WriteFileIcon(Path.Combine(directory, "SoundDeskAudio.ico"));
+        WriteIco(Path.Combine(directory, "SoundDeskAudio.ico"), DrawFileIcon);
+        WriteIco(Path.Combine(directory, "SoundDesk.ico"), size => DrawAppIcon(size, 2, true));
     }
 }
 '@

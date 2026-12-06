@@ -1,7 +1,8 @@
 param(
     [ValidateSet('Debug', 'Release')] [string] $Configuration = 'Release',
     [string] $FFmpegRoot = (Join-Path $PSScriptRoot 'build\ffmpeg'),
-    [string] $FFmpegSource = (Join-Path $PSScriptRoot 'build\deps\ffmpeg-8.1.4')
+    [string] $FFmpegSource = (Join-Path $PSScriptRoot 'build\deps\ffmpeg-8.1.4'),
+    [switch] $Portable
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,41 +22,94 @@ $ffmpegLibraries = foreach ($library in 'avcodec', 'avformat', 'avutil', 'swresa
     if ($files.Count -ne 1) { throw "Expected one $library DLL in $ffmpegBin." }
     $files[0].FullName
 }
-& $msbuild $project -restore -p:RestorePackagesConfig=true "-p:Configuration=$Configuration" -p:Platform=x64 `
-    "-p:FFmpegRoot=$FFmpegRoot" "-p:FFmpegSource=$FFmpegSource" -m -nologo -v:minimal
-if ($LASTEXITCODE) { throw 'Sound Desk compilation failed.' }
-
 $build = Join-Path $PSScriptRoot 'build'
 $buildId = [guid]::NewGuid().ToString('N')
-$layout = (New-Item -ItemType Directory (Join-Path $build "deploy-x64-$version-$buildId")).FullName
+$layoutKind = if ($Portable) { 'portable' } else { 'deploy' }
+$layout = (New-Item -ItemType Directory (Join-Path $build "$layoutKind-x64-$version-$buildId")).FullName
 $packages = (New-Item -ItemType Directory -Force (Join-Path $build 'packages')).FullName
-$manifest = Join-Path $layout 'AppxManifest.xml'
-$resourceIndex = Join-Path $layout 'resources.pri'
-$priConfig = Join-Path $build 'pri-config.xml'
-$generated = Join-Path $build "obj\x64\$Configuration\Generated Files"
-$assets = (New-Item -ItemType Directory -Force (Join-Path $layout 'Assets')).FullName
+$intermediate = Join-Path $build "obj\x64\$Configuration"
+$buildOptions = @()
+if ($Portable) {
+    $intermediate = Join-Path $build "obj\x64\portable\$Configuration"
+    $buildOptions = @('-p:WindowsPackageType=None', '-p:AppxPackage=false', '-p:WindowsAppSDKSelfContained=true',
+        "-p:PortableLayout=$layout")
+}
+& $msbuild $project -restore -p:RestorePackagesConfig=true "-p:Configuration=$Configuration" -p:Platform=x64 `
+    "-p:FFmpegRoot=$FFmpegRoot" "-p:FFmpegSource=$FFmpegSource" @buildOptions -m -nologo -v:minimal
+if ($LASTEXITCODE) { throw 'Sound Desk compilation failed.' }
 
-Copy-Item -LiteralPath $sourceManifest -Destination $manifest
-Copy-Item -LiteralPath (Join-Path $build "x64\$Configuration\SoundDesk.exe") -Destination $layout -Force
+$generated = Join-Path $intermediate 'Generated Files'
+$assets = (New-Item -ItemType Directory -Force (Join-Path $layout 'Assets')).FullName
 Copy-Item -LiteralPath (Join-Path $generated 'App.xbf'),(Join-Path $generated 'MainWindow.xbf') -Destination $layout -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ThirdPartyNotices.txt'),(Join-Path $PSScriptRoot 'build-ffmpeg.ps1') `
     -Destination $layout -Force
 Copy-Item -LiteralPath (Join-Path $FFmpegSource 'COPYING.LGPLv2.1') `
     -Destination (Join-Path $layout 'FFmpeg-LGPL-2.1.txt') -Force
-Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'Assets') -Filter '*.png' -File | Copy-Item -Destination $assets -Force
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Assets\SoundDeskAudio.ico') -Destination $assets
 Copy-Item -LiteralPath $ffmpegLibraries -Destination $layout
 
+$priRoot = $layout
+$priOptions = @()
+if ($Portable) {
+    $sourceAssets = Join-Path $PSScriptRoot 'Assets'
+    Copy-Item -LiteralPath (Join-Path $sourceAssets 'Square44x44Logo.png') -Destination $assets
+    Get-ChildItem -LiteralPath $sourceAssets -Filter 'Square44x44Logo.scale-*.png' -File | Copy-Item -Destination $assets
+
+    $priRoot = (New-Item -ItemType Directory (Join-Path $build "pri-$buildId")).FullName
+    Copy-Item -LiteralPath $assets -Destination $priRoot -Recurse
+    Copy-Item -LiteralPath (Join-Path $layout 'App.xbf'),(Join-Path $layout 'MainWindow.xbf') -Destination $priRoot
+    # Unpackaged XAML looks up WinUI resources in the app index. Index the SDK's PRIs
+    # alongside the app files, excluding the SDK's loose copies of indexed assets.
+    Get-ChildItem -LiteralPath $layout -Filter '*.pri' -File | Copy-Item -Destination $priRoot
+} else {
+    $manifest = Join-Path $layout 'AppxManifest.xml'
+    Copy-Item -LiteralPath $sourceManifest -Destination $manifest
+    Copy-Item -LiteralPath (Join-Path $build "x64\$Configuration\SoundDesk.exe") -Destination $layout
+    Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'Assets') -Filter '*.png' -File | Copy-Item -Destination $assets
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Assets\SoundDeskAudio.ico') -Destination $assets
+    $priOptions = @('/mn', $manifest)
+}
+
+$resourceIndex = Join-Path $layout 'resources.pri'
+$priConfig = Join-Path $build "pri-config-$buildId.xml"
 $sdk = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots').KitsRoot10
 $kitBin = Join-Path $sdk 'bin\10.0.26100.0\x64'
 $makePri = Join-Path $kitBin 'makepri.exe'
 $makeAppx = Join-Path $kitBin 'makeappx.exe'
 & $makePri createconfig /cf $priConfig /dq en-US /o > (Join-Path $build 'makepri-config.log')
 if ($LASTEXITCODE) { throw 'Could not create the resource index configuration.' }
-& $makePri new /pr $layout /cf $priConfig /mn $manifest /of $resourceIndex /o > (Join-Path $build 'makepri.log')
+if ($Portable) {
+    $config = [xml](Get-Content -Raw -LiteralPath $priConfig)
+    if ($config.resources.packaging) { [void] $config.resources.RemoveChild($config.resources.packaging) }
+    $config.Save($priConfig)
+}
+& $makePri new /pr $priRoot /cf $priConfig @priOptions /of $resourceIndex /o > (Join-Path $build 'makepri.log')
 if ($LASTEXITCODE) { throw 'Could not index Sound Desk resources.' }
 
 $configurationSuffix = if ($Configuration -eq 'Debug') { '_Debug' } else { '' }
+if ($Portable) {
+    $nugetConfig = [xml](Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'packages.config'))
+    foreach ($component in 'Runtime', 'WinUI') {
+        $sdkPackage = $nugetConfig.packages.package | Where-Object id -eq "Microsoft.WindowsAppSDK.$component"
+        $packageDirectory = Join-Path $PSScriptRoot "packages\$($sdkPackage.id).$($sdkPackage.version)"
+        Copy-Item -LiteralPath (Join-Path $packageDirectory 'license.txt') `
+            -Destination (Join-Path $layout "WindowsAppSDK-$component-License.txt")
+        Copy-Item -LiteralPath (Join-Path $packageDirectory 'NOTICE.txt') `
+            -Destination (Join-Path $layout "WindowsAppSDK-$component-Notice.txt")
+    }
+
+    $zip = Join-Path $packages "SoundDesk_${version}_x64_Portable$configurationSuffix.zip"
+    $pendingZip = Join-Path $packages "SoundDesk_${version}_$buildId.zip"
+    try {
+        $files = Get-ChildItem -LiteralPath $layout | Where-Object Name -NotIn 'SoundDesk.pdb', 'SoundDesk.lib', 'SoundDesk.exp'
+        Compress-Archive -LiteralPath $files.FullName -DestinationPath $pendingZip
+        Move-Item -LiteralPath $pendingZip -Destination $zip -Force
+    } finally {
+        if (Test-Path -LiteralPath $pendingZip) { Remove-Item -LiteralPath $pendingZip }
+    }
+    Get-Item -LiteralPath $zip
+    return
+}
+
 $msix = Join-Path $packages "SoundDesk_${version}_x64$configurationSuffix.msix"
 $pendingPackage = Join-Path $packages "SoundDesk_${version}_$buildId.msix"
 try {
