@@ -6,6 +6,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$runtimeLanguages = '^(en|uk)(-|$)'
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 $msbuild = & $vswhere -latest -prerelease -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
     -find 'MSBuild\Current\Bin\amd64\MSBuild.exe' | Select-Object -First 1
@@ -31,8 +32,7 @@ $intermediate = Join-Path $build "obj\x64\$Configuration"
 $buildOptions = @()
 if ($Portable) {
     $intermediate = Join-Path $build "obj\x64\portable\$Configuration"
-    $buildOptions = @('-p:WindowsPackageType=None', '-p:AppxPackage=false', '-p:WindowsAppSDKSelfContained=false',
-        '-p:WindowsAppSDKBootstrapAutoInitializeOptions_OnNoMatch_ShowUI=true',
+    $buildOptions = @('-p:WindowsPackageType=None', '-p:AppxPackage=false', '-p:WindowsAppSDKSelfContained=true',
         "-p:PortableLayout=$layout")
 }
 & $msbuild $project -restore -p:RestorePackagesConfig=true "-p:Configuration=$Configuration" -p:Platform=x64 `
@@ -79,6 +79,39 @@ if ($Portable) {
     $config = [xml](Get-Content -Raw -LiteralPath $priConfig)
     if ($config.resources.packaging) { [void] $config.resources.RemoveChild($config.resources.packaging) }
     $config.Save($priConfig)
+
+    # Keep neutral resources and the English and Ukrainian candidates in the bundled PRI files.
+    $filterConfig = Join-Path $build "runtime-pri-config-$buildId.xml"
+    $index = $config.resources.index
+    foreach ($node in $index.SelectNodes('indexer-config[@type!="folder"]')) {
+        [void] $index.RemoveChild($node)
+    }
+    $indexer = $config.CreateElement('indexer-config')
+    $indexer.SetAttribute('type', 'priinfo')
+    foreach ($attribute in 'emitStrings','emitPaths','emitEmbeddedData') { $indexer.SetAttribute($attribute, 'true') }
+    [void] $index.AppendChild($indexer)
+    $config.Save($filterConfig)
+
+    foreach ($runtimePri in (Get-ChildItem -LiteralPath $layout -Filter '*.pri' -File)) {
+        $filterRoot = (New-Item -ItemType Directory (Join-Path $build "pri-$buildId-$($runtimePri.BaseName)")).FullName
+        $dump = Join-Path $filterRoot "$($runtimePri.Name).xml"
+        $log = Join-Path $build "makepri-$buildId-$($runtimePri.BaseName).log"
+        & $makePri dump /if $runtimePri.FullName /dt detailed /of $dump /o > $log
+        if ($LASTEXITCODE) { throw "Could not read $($runtimePri.Name)." }
+        $resources = [xml]::new()
+        $resources.Load($dump)
+        $resourceMap = $resources.DocumentElement.SelectSingleNode('ResourceMap').GetAttribute('name')
+        foreach ($candidate in $resources.SelectNodes('//Candidate[QualifierSet/Qualifier[@name="Language"]]')) {
+            $language = $candidate.SelectSingleNode('QualifierSet/Qualifier[@name="Language"]').GetAttribute('value')
+            if ($language -notmatch $runtimeLanguages) {
+                [void] $candidate.ParentNode.RemoveChild($candidate)
+            }
+        }
+        $resources.Save($dump)
+        & $makePri new /pr $filterRoot /cf $filterConfig /in $resourceMap /of $runtimePri.FullName /o >> $log
+        if ($LASTEXITCODE) { throw "Could not rebuild $($runtimePri.Name)." }
+        Copy-Item -LiteralPath $runtimePri.FullName -Destination $priRoot
+    }
 }
 & $makePri new /pr $priRoot /cf $priConfig @priOptions /of $resourceIndex /o > (Join-Path $build 'makepri.log')
 if ($LASTEXITCODE) { throw 'Could not index Sound Desk resources.' }
@@ -86,29 +119,38 @@ if ($LASTEXITCODE) { throw 'Could not index Sound Desk resources.' }
 $configurationSuffix = if ($Configuration -eq 'Debug') { '_Debug' } else { '' }
 if ($Portable) {
     $nugetConfig = [xml](Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'packages.config'))
-    $sdkPackage = $nugetConfig.packages.package | Where-Object id -eq 'Microsoft.WindowsAppSDK.Runtime'
-    $packageDirectory = Join-Path $PSScriptRoot "packages\$($sdkPackage.id).$($sdkPackage.version)"
-    $archiveRoot = (New-Item -ItemType Directory (Join-Path $build "launcher-$buildId")).FullName
-    $appDirectory = (New-Item -ItemType Directory (Join-Path $archiveRoot 'SoundDesk')).FullName
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Start Sound Desk.cmd') -Destination $archiveRoot
-    Copy-Item -LiteralPath (Join-Path $packageDirectory 'license.txt') -Destination (Join-Path $appDirectory 'WindowsAppSDK-License.txt')
-    Copy-Item -LiteralPath (Join-Path $packageDirectory 'NOTICE.txt') -Destination (Join-Path $appDirectory 'WindowsAppSDK-Notice.txt')
-
-    $appFiles = @('SoundDesk.exe','Microsoft.WindowsAppRuntime.Bootstrap.dll','App.xbf','MainWindow.xbf',
-        'resources.pri','Assets','ThirdPartyNotices.txt','FFmpeg-LGPL-2.1.txt','build-ffmpeg.ps1')
-    Copy-Item -LiteralPath ($appFiles | ForEach-Object { Join-Path $layout $_ }) -Destination $appDirectory -Recurse
-    Copy-Item -LiteralPath $ffmpegLibraries -Destination $appDirectory
-
-    $zip = Join-Path $packages "SoundDesk_${version}_x64_Portable$configurationSuffix.zip"
-    $pendingZip = Join-Path $packages "SoundDesk_${version}_$buildId.zip"
-    try {
-        $files = Get-ChildItem -LiteralPath $archiveRoot
-        Compress-Archive -LiteralPath $files.FullName -DestinationPath $pendingZip
-        Move-Item -LiteralPath $pendingZip -Destination $zip -Force
-    } finally {
-        if (Test-Path -LiteralPath $pendingZip) { Remove-Item -LiteralPath $pendingZip }
+    foreach ($component in 'Runtime','WinUI') {
+        $sdkPackage = $nugetConfig.packages.package | Where-Object id -eq "Microsoft.WindowsAppSDK.$component"
+        $packageDirectory = Join-Path $PSScriptRoot "packages\$($sdkPackage.id).$($sdkPackage.version)"
+        Copy-Item -LiteralPath (Join-Path $packageDirectory 'license.txt') -Destination (Join-Path $layout "WindowsAppSDK-$component-License.txt")
+        Copy-Item -LiteralPath (Join-Path $packageDirectory 'NOTICE.txt') -Destination (Join-Path $layout "WindowsAppSDK-$component-Notice.txt")
     }
-    Get-Item -LiteralPath $zip
+
+    $launcher = (New-Item -ItemType Directory (Join-Path $build "launcher-$buildId")).FullName
+    $zip = Join-Path $launcher 'payload.zip'
+    $excluded = @('SoundDesk.pdb','SoundDesk.lib','SoundDesk.exp')
+    $excluded += Get-ChildItem -LiteralPath $layout -Filter '*.mui' -File -Recurse |
+        Where-Object { $_.Directory.Parent.FullName -eq $layout -and $_.Directory.Name -notmatch $runtimeLanguages } |
+        ForEach-Object { $_.Directory.Name } | Select-Object -Unique
+    $files = Get-ChildItem -LiteralPath $layout | Where-Object Name -NotIn $excluded
+    Compress-Archive -LiteralPath $files.FullName -DestinationPath $zip
+    $digest = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+    $icon = (Join-Path $PSScriptRoot 'Assets\SoundDesk.ico').Replace('\', '/')
+    @"
+1 ICON "$icon"
+101 RCDATA "$($zip.Replace('\', '/'))"
+STRINGTABLE
+BEGIN
+    102 "$digest"
+END
+"@ | Set-Content -LiteralPath (Join-Path $launcher 'Launcher.rc') -Encoding Unicode
+
+    & $msbuild (Join-Path $PSScriptRoot 'SoundDeskLauncher.vcxproj') -p:Configuration=Release -p:Platform=x64 `
+        "-p:LauncherDirectory=$launcher" -nologo -v:minimal
+    if ($LASTEXITCODE) { throw 'Sound Desk launcher compilation failed.' }
+    $exe = Join-Path $packages "SoundDesk$configurationSuffix.exe"
+    Move-Item -LiteralPath (Join-Path $launcher 'SoundDesk.exe') -Destination $exe -Force
+    Get-Item -LiteralPath $exe
     return
 }
 

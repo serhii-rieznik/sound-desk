@@ -81,6 +81,14 @@
       <AdditionalDependencies>avformat.lib;avcodec.lib;avutil.lib;swresample.lib;avrt.lib;dwmapi.lib;shell32.lib;ole32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(WindowsAppSDKSelfContained)' == 'true'">
+    <Link>
+      <IgnoreSpecificDefaultLibraries Condition="'$(Configuration)' == 'Debug'">libucrtd.lib;%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
+      <IgnoreSpecificDefaultLibraries Condition="'$(Configuration)' == 'Release'">libucrt.lib;%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>
+      <AdditionalDependencies Condition="'$(Configuration)' == 'Debug'">ucrtd.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies Condition="'$(Configuration)' == 'Release'">ucrt.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
   <ItemGroup>
     <Reference Include="packages\Microsoft.Web.WebView2.1.0.3719.77\lib\Microsoft.Web.WebView2.Core.winmd">
       <IsWinMDFile>true</IsWinMDFile>
@@ -123,7 +131,7 @@
   <Import Project="packages\Microsoft.WindowsAppSDK.WinUI.2.3.6\build\native\Microsoft.WindowsAppSDK.WinUI.targets" Condition="Exists('packages\Microsoft.WindowsAppSDK.WinUI.2.3.6\build\native\Microsoft.WindowsAppSDK.WinUI.targets')" />
   <Import Project="packages\Microsoft.WindowsAppSDK.Runtime.2.4.0\build\native\Microsoft.WindowsAppSDK.Runtime.targets" Condition="Exists('packages\Microsoft.WindowsAppSDK.Runtime.2.4.0\build\native\Microsoft.WindowsAppSDK.Runtime.targets')" />
   <Import Project="packages\Microsoft.Windows.ImplementationLibrary.1.0.260126.7\build\native\Microsoft.Windows.ImplementationLibrary.targets" Condition="Exists('packages\Microsoft.Windows.ImplementationLibrary.1.0.260126.7\build\native\Microsoft.Windows.ImplementationLibrary.targets')" />
-  <Target Name="CompileDesktopXaml" BeforeTargets="ClCompile"
+  <Target Name="CompileDesktopXaml" BeforeTargets="WindowsAppSDKSelfContainedCompileTimeConstants;ClCompile"
       DependsOnTargets="ResolveReferences;CppWinRTMakeProjections;MarkupCompilePass1;MarkupCompilePass2">
     <ItemGroup>
       <ClCompile Remove="$(XamlMetaDataProviderCpp)" />

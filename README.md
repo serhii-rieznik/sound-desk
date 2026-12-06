@@ -2,9 +2,9 @@
 
 A lightweight Windows 11 audio player for opening tracks quickly. Click the stereo waveform to seek, switch to a live spectrum, or press Space to play and pause. Sound Desk plays common audio formats and the audio from video files such as MP4.
 
-**[Download the latest release](https://github.com/serhii-rieznik/sound-desk/releases/latest)** for Windows 11 x64. Extract the ZIP and double-click **Start Sound Desk.cmd**.
+**[Download SoundDesk.exe](https://github.com/serhii-rieznik/sound-desk/releases/latest/download/SoundDesk.exe)** for Windows 11 x64 and double-click it.
 
-The app ZIP is about **5 MB**. If your PC needs the Windows App Runtime, setup downloads it from Microsoft once, about **116 MB**. After that, you can open `SoundDesk.exe` directly from the `SoundDesk` folder.
+The **27.5 MB** download includes the Windows App Runtime. On first launch it unpacks the files to `%LOCALAPPDATA%\Sound Desk` and reuses them on later launches.
 
 ![Stereo waveform with separate left and right channels and a playback marker](docs/images/waveform.png)
 
