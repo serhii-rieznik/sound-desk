@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <stdexcept>
 
 using namespace sounddesk;
@@ -31,6 +32,22 @@ void wait_until(Condition ready) {
 
 bool equal(StereoFrame a, StereoFrame b) {
     return (a.left == b.left) && (a.right == b.right);
+}
+
+void verify_peaks(std::span<const StereoFrame> samples, const WaveformData& data) {
+    require(data.frames == samples.size(), "Waveform length changed");
+    for (const auto& peak : data.peaks) {
+        const auto count = std::min(samples.size(), data.frames_per_peak);
+        require(count > 0, "Empty waveform bucket");
+        WaveformPeak expected;
+        for (const auto& sample : samples.first(count)) {
+            const StereoFrame clipped{std::clamp(sample.left, -1.f, 1.f), std::clamp(sample.right, -1.f, 1.f)};
+            expected.merge({clipped, clipped});
+        }
+        require(equal(peak.low, expected.low) && equal(peak.high, expected.high), "Waveform peak mismatch");
+        samples = samples.subspan(count);
+    }
+    require(samples.empty(), "Missing waveform samples");
 }
 
 void verify(const std::wstring& path, const std::wstring& output, bool tone) {
@@ -60,8 +77,8 @@ void verify(const std::wstring& path, const std::wstring& output, bool tone) {
     const FrameRange range{frames / 8 + 3, 7 * frames / 8 - 1};
     const FrameRange overlap{range.first + 29, frames - 13};
     const auto normal = original->normalize(range, -6, canceled);
-    const auto shifted = normal->pitch(overlap, 12, false, canceled);
-    const auto preview = normal->pitch(overlap, 12, true, canceled);
+    const auto shifted = normal->pitch(overlap, 12, std::nullopt, canceled);
+    const auto preview = normal->pitch(overlap, 12, normal->preview_range(overlap, 0), canceled);
     const auto detail = shifted->detail({range.first, range.first + 113}, canceled);
     require(detail->peaks.size() == 113, "Incorrect zoomed peak count");
 
@@ -70,6 +87,10 @@ void verify(const std::wstring& path, const std::wstring& output, bool tone) {
     normal->read(0, adjusted);
     shifted->read(0, wet);
     preview->read(0, audition);
+    verify_peaks(dry, *original->waveform());
+    verify_peaks(adjusted, *normal->waveform());
+    verify_peaks(wet, *shifted->waveform());
+    verify_peaks(std::span(wet).subspan(range.first, 113), *detail);
     float peak = 0;
     int crossings = 0;
     for (size_t i = 0; i < frames; ++i) {
@@ -94,7 +115,26 @@ void verify(const std::wstring& path, const std::wstring& output, bool tone) {
     const auto hz = 2. * crossings * output_rate / frames;
     if (tone) {
         require(std::abs(hz - 880) < 2, "Incorrect octave shift");
-        const auto lower = original->pitch(original->whole(), -11.5, false, canceled);
+        const auto from_cursor = original->preview_range({}, 2.5);
+        require(from_cursor == FrameRange{120000, 504000}, "Preview missed the playhead or eight-second limit");
+        const FrameRange selection{24001, 72003};
+        require(original->preview_range(selection, 9.5) == selection, "Preview escaped the selection");
+        const auto tail = original->preview_range({}, 9.5);
+        require(tail == FrameRange{456000, frames}, "Preview missed the end of the file");
+        require(original->preview_range({}, 12).size() == 0, "End-of-track preview restarted the file");
+        const auto late = original->pitch(original->whole(), 12, tail, canceled);
+        late->read(0, audition);
+        require(std::equal(dry.begin(), dry.begin() + tail.first, audition.begin(), equal),
+            "Pitch preview processed audio before the playhead");
+        int shifted_cycles = 0;
+        for (size_t i = tail.first + 1; i < tail.end; ++i) {
+            if ((audition[i - 1].left <= 0) && (audition[i].left > 0)) {
+                ++shifted_cycles;
+            }
+        }
+        require(std::abs(static_cast<double>(shifted_cycles) * output_rate / tail.size() - 880) < 3,
+            "Pitch preview did not process the audio at the playhead");
+        const auto lower = original->pitch(original->whole(), -11.5, std::nullopt, canceled);
         lower->read(0, audition);
         int cycles = 0;
         for (size_t i = frames / 4; i < (3 * frames / 4); ++i) {
@@ -105,7 +145,7 @@ void verify(const std::wstring& path, const std::wstring& output, bool tone) {
         require(std::abs(2. * cycles * output_rate / frames - 440 * std::exp2(-11.5 / 12)) < 2, "Incorrect fine shift");
     }
 
-    const auto tiny = shifted->pitch({frames - 5, frames}, -0.5, false, canceled);
+    const auto tiny = shifted->pitch({frames - 5, frames}, -0.5, std::nullopt, canceled);
     require(tiny->whole() == original->whole(), "Short edit changed length");
     shifted->save(output, canceled);
     bool refused = false;
@@ -143,8 +183,19 @@ void verify(const std::wstring& path, const std::wstring& output, bool tone) {
         player.volume(0);
         player.open(path);
         wait_until([&] { return player.snapshot().state == PlaybackState::playing; });
-        player.listen(shifted, shifted->whole(), 0.5, false);
         SpectrumFrame spectrum;
+        for (const double target : {7.5625, 1.125}) {
+            player.seek(.25);
+            player.seek(target);
+            wait_until([&] { return player.spectrum(spectrum) && (spectrum.sample_position >= fft_size); });
+            const auto state = player.snapshot();
+            const auto end = static_cast<uint64_t>(target * output_rate) + spectrum.sample_position;
+            require((state.state == PlaybackState::playing) && (state.position > target) &&
+                (spectrum.session_id == state.session_id) && (end <= dry.size()) &&
+                std::equal(spectrum.pcm.begin(), spectrum.pcm.end(), dry.begin() + (end - fft_size), equal),
+                "Rapid seek played samples from the wrong position");
+        }
+        player.listen(shifted, shifted->whole(), 0.5, false);
         wait_until([&] { return player.spectrum(spectrum); });
         require(std::equal(spectrum.pcm.begin(), spectrum.pcm.end(), wet.begin() + output_rate / 2, equal),
             "Paused spectrum missed applied edit");
@@ -168,6 +219,13 @@ void verify(const std::wstring& path, const std::wstring& output, bool tone) {
 
 int wmain(int argc, wchar_t** argv) try {
     require(argc >= 3, "Expected an input and new WAV destination");
+    const StereoFrame edges[]{{std::numeric_limits<float>::infinity(), -2.f},
+        {0.25f, std::numeric_limits<float>::quiet_NaN()}, {1.5f, -0.5f}};
+    WaveformPeak peak;
+    peak.include(std::span(edges).first(2));
+    require(equal(peak.low, {0, -1}) && equal(peak.high, {0.25f, 0}), "Nonfinite samples changed the peaks");
+    peak.include(std::span(edges).last(1));
+    require(equal(peak.low, {0, -1}) && equal(peak.high, {1, 0}), "Nonfinite or clipped peaks");
     verify(argv[1], argv[2], argc == 4);
     return 0;
 } catch (const std::exception& error) {

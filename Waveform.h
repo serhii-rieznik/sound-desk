@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <thread>
 #include <vector>
 
@@ -16,9 +17,10 @@ struct MediaFileStamp;
 struct Mp3SeekIndex;
 
 struct WaveformPeak {
-    StereoFrame low;
-    StereoFrame high;
+    StereoFrame low{1, 1};
+    StereoFrame high{-1, -1};
 
+    void include(std::span<const StereoFrame> samples);
     void merge(const WaveformPeak& peak);
 };
 

@@ -147,46 +147,128 @@
                             </Canvas>
                         </Canvas>
                     </Canvas>
-                    <ScrollViewer Grid.Row="2" x:Name="EditBar" Visibility="Collapsed"
-                        HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
-                        <StackPanel Orientation="Horizontal" Spacing="7" Margin="0,6,0,2">
-                            <StackPanel x:Name="EditTools" Orientation="Horizontal" Spacing="7">
-                                <Button x:Name="Undo" Click="edit_click" Padding="8" ToolTipService.ToolTip="Undo (Ctrl+Z)"
-                                    AutomationProperties.Name="Undo" AutomationProperties.AutomationId="Undo">
-                                    <FontIcon Glyph="&#xE7A7;" FontSize="14" />
-                                </Button>
-                                <Button x:Name="Redo" Click="edit_click" Padding="8" ToolTipService.ToolTip="Redo (Ctrl+Y)"
-                                    AutomationProperties.Name="Redo" AutomationProperties.AutomationId="Redo">
-                                    <FontIcon Glyph="&#xE7A6;" FontSize="14" />
-                                </Button>
-                                <ComboBox x:Name="Effect" SelectedIndex="0" Width="129" SelectionChanged="effect_changed"
-                                    AutomationProperties.Name="Effect" AutomationProperties.AutomationId="Effect">
-                                    <ComboBoxItem Content="Normalize" />
-                                    <ComboBoxItem Content="Pitch shift" />
-                                </ComboBox>
-                                <StackPanel x:Name="LevelTools" Orientation="Horizontal" Spacing="5">
-                                    <NumberBox x:Name="Peak" Width="102" Value="-1" Minimum="-60" Maximum="0" SmallChange="0.5"
-                                        SpinButtonPlacementMode="Compact" AutomationProperties.Name="Target peak in dBFS" />
-                                    <TextBlock Text="dBFS" VerticalAlignment="Center" FontSize="12" />
-                                </StackPanel>
-                                <StackPanel x:Name="PitchTools" Orientation="Horizontal" Spacing="5" Visibility="Collapsed">
-                                    <NumberBox x:Name="Semitones" Width="83" Minimum="-12" Maximum="12" Value="0"
-                                        SpinButtonPlacementMode="Compact" AutomationProperties.Name="Semitones" />
-                                    <TextBlock Text="st" VerticalAlignment="Center" FontSize="12" ToolTipService.ToolTip="Semitones" />
-                                    <NumberBox x:Name="Cents" Width="83" Minimum="-99" Maximum="99" Value="0"
-                                        SpinButtonPlacementMode="Compact" AutomationProperties.Name="Cents" />
-                                    <TextBlock Text="cents" VerticalAlignment="Center" FontSize="12" />
-                                </StackPanel>
+                    <ScrollViewer Grid.Row="2" x:Name="EditBar" Visibility="Collapsed" Margin="0,6,0,0"
+                        HorizontalContentAlignment="Stretch" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
+                        VerticalScrollBarVisibility="Disabled">
+                        <Grid MinWidth="444" MinHeight="90" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource PlotGrid}"
+                            Padding="0,10,0,2">
+                            <Grid x:Name="EditTools" RowSpacing="8">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <Grid ColumnSpacing="18">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox x:Name="Effect" SelectedIndex="0" Width="134" SelectionChanged="effect_changed"
+                                        VerticalAlignment="Center" AutomationProperties.Name="Effect" AutomationProperties.AutomationId="Effect">
+                                        <ComboBoxItem Content="Normalize" />
+                                        <ComboBoxItem Content="Pitch shift" />
+                                    </ComboBox>
+                                    <Grid x:Name="PeakTools" Grid.Column="1" ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Peak (dBFS)" FontSize="13" VerticalAlignment="Center"
+                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <Slider x:Name="PeakSlider" Grid.Column="1" Minimum="-60" Maximum="0"
+                                            StepFrequency="0.5" SmallChange="0.5" LargeChange="3" IsThumbToolTipEnabled="False"
+                                            Value="{Binding Value, ElementName=Peak, Mode=TwoWay}"
+                                            AutomationProperties.Name="Target peak in dBFS" AutomationProperties.AutomationId="PeakSlider" />
+                                        <NumberBox x:Name="Peak" Grid.Column="2" Width="130" Value="-1" Minimum="-60" Maximum="0"
+                                            SmallChange="0.5" LargeChange="3" SpinButtonPlacementMode="Compact"
+                                            AutomationProperties.Name="Target peak in dBFS" AutomationProperties.AutomationId="Peak" />
+                                    </Grid>
+                                    <Grid x:Name="PitchTools" Grid.Column="1" Visibility="Collapsed" ColumnSpacing="22">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <Grid x:Name="SemitonesTools" ColumnSpacing="10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="Semitones" MinWidth="62" FontSize="13" VerticalAlignment="Center"
+                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <Slider x:Name="SemitonesSlider" Grid.Column="1" Minimum="-12" Maximum="12"
+                                                StepFrequency="1" SmallChange="1" LargeChange="3" IsThumbToolTipEnabled="False"
+                                                Value="{Binding Value, ElementName=Semitones, Mode=TwoWay}"
+                                                AutomationProperties.Name="Semitones" AutomationProperties.AutomationId="SemitonesSlider" />
+                                            <NumberBox x:Name="Semitones" Grid.Column="2" Width="116" Value="0" Minimum="-12" Maximum="12"
+                                                SmallChange="1" LargeChange="3" SpinButtonPlacementMode="Compact"
+                                                AutomationProperties.Name="Semitones" AutomationProperties.AutomationId="Semitones" />
+                                        </Grid>
+                                        <Grid x:Name="CentsTools" Grid.Column="1" ColumnSpacing="10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="Cents" MinWidth="62" FontSize="13" VerticalAlignment="Center"
+                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <Slider x:Name="CentsSlider" Grid.Column="1" Minimum="-99" Maximum="99"
+                                                StepFrequency="1" SmallChange="1" LargeChange="10" IsThumbToolTipEnabled="False"
+                                                Value="{Binding Value, ElementName=Cents, Mode=TwoWay}"
+                                                AutomationProperties.Name="Cents" AutomationProperties.AutomationId="CentsSlider" />
+                                            <NumberBox x:Name="Cents" Grid.Column="2" Width="116" Value="0" Minimum="-99" Maximum="99"
+                                                SmallChange="1" LargeChange="10" SpinButtonPlacementMode="Compact"
+                                                AutomationProperties.Name="Cents" AutomationProperties.AutomationId="Cents" />
+                                        </Grid>
+                                    </Grid>
+                                </Grid>
+                                <Grid Grid.Row="1" ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Button x:Name="Undo" Click="edit_click" Padding="8" ToolTipService.ToolTip="Undo (Ctrl+Z)"
+                                            AutomationProperties.Name="Undo" AutomationProperties.AutomationId="Undo">
+                                            <FontIcon Glyph="&#xE7A7;" FontSize="14" />
+                                        </Button>
+                                        <Button x:Name="Redo" Click="edit_click" Padding="8" ToolTipService.ToolTip="Redo (Ctrl+Y)"
+                                            AutomationProperties.Name="Redo" AutomationProperties.AutomationId="Redo">
+                                            <FontIcon Glyph="&#xE7A6;" FontSize="14" />
+                                        </Button>
+                                        <Button x:Name="ResetEffect" Content="Reset" Click="edit_click" Padding="10,5"
+                                            ToolTipService.ToolTip="Reset this effect’s settings" AutomationProperties.AutomationId="ResetEffect" />
+                                    </StackPanel>
+                                    <TextBlock x:Name="EditHint" Grid.Column="1" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"
+                                        AutomationProperties.AutomationId="EditHint" />
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+                                        <Button x:Name="Preview" Click="edit_click" AutomationProperties.AutomationId="Preview"
+                                            ToolTipService.ToolTip="Preview up to 8 seconds from the playhead or the start of the selection">
+                                            <StackPanel Orientation="Horizontal" Spacing="7">
+                                                <FontIcon x:Name="PreviewIcon" Glyph="&#xE768;" FontSize="12" />
+                                                <TextBlock x:Name="PreviewLabel" Text="Preview" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Button x:Name="ApplyEdit" Click="edit_click" Style="{StaticResource AccentButtonStyle}"
+                                            Content="Apply to track" AutomationProperties.AutomationId="ApplyEdit" />
+                                        <Button x:Name="SaveCopy" Content="Save a copy" Click="edit_click" AutomationProperties.AutomationId="SaveCopy"
+                                            ToolTipService.ToolTip="Save the entire track as 48 kHz stereo float WAV (Ctrl+S)" />
+                                    </StackPanel>
+                                </Grid>
+                            </Grid>
+                            <StackPanel x:Name="JobTools" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                Orientation="Horizontal" Spacing="12" Visibility="Collapsed">
+                                <ProgressRing x:Name="JobProgress" IsActive="False" Width="20" Height="20" />
+                                <TextBlock x:Name="JobStatus" VerticalAlignment="Center" FontSize="13" AutomationProperties.LiveSetting="Polite" />
+                                <Button x:Name="CancelEdit" Content="Cancel" Click="edit_click" />
                             </StackPanel>
-                            <Button x:Name="Preview" Content="Preview" Click="edit_click" AutomationProperties.AutomationId="Preview"
-                                ToolTipService.ToolTip="Preview up to 8 seconds from the start of the range" />
-                            <Button x:Name="ApplyEdit" Content="Apply" Click="edit_click" Style="{StaticResource AccentButtonStyle}"
-                                AutomationProperties.AutomationId="ApplyEdit" />
-                            <Button x:Name="SaveCopy" Content="Save a copy" Click="edit_click" AutomationProperties.AutomationId="SaveCopy"
-                                ToolTipService.ToolTip="Save the entire track as 48 kHz stereo float WAV (Ctrl+S)" />
-                            <TextBlock x:Name="JobStatus" VerticalAlignment="Center" FontSize="12" AutomationProperties.LiveSetting="Polite" />
-                            <Button x:Name="CancelEdit" Content="Cancel" Click="edit_click" Visibility="Collapsed" />
-                        </StackPanel>
+                        </Grid>
                     </ScrollViewer>
                 </Grid>
             </Border>

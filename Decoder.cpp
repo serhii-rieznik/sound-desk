@@ -250,6 +250,11 @@ struct Decoder::Impl {
         stream_index = av_find_best_stream(format, AVMEDIA_TYPE_AUDIO, -1, -1, &decoder, 0);
         check(stream_index, "No supported audio track");
         stream = format->streams[stream_index];
+        for (unsigned i = 0; i < format->nb_streams; ++i) {
+            if (format->streams[i] != stream) {
+                format->streams[i]->discard = AVDISCARD_ALL;
+            }
+        }
         codec = avcodec_alloc_context3(decoder);
         packet = av_packet_alloc();
         frame = av_frame_alloc();

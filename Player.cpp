@@ -10,6 +10,7 @@
 #include <wrl.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -131,6 +132,32 @@ std::wstring message(const std::exception& error) {
     return result;
 }
 
+struct AudioStream {
+    Event buffer_ready{false};
+    ComPtr<IAudioClient> client;
+    ComPtr<IAudioRenderClient> output;
+    UINT32 capacity = 0;
+
+    explicit AudioStream(IMMDevice& device) {
+        check(device.Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+            reinterpret_cast<void**>(client.GetAddressOf())), L"Could not open the Windows audio output");
+
+        const WAVEFORMATEX format{WAVE_FORMAT_IEEE_FLOAT, 2, output_rate,
+            output_rate * sizeof(StereoFrame), sizeof(StereoFrame), 32, 0};
+        const DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+            AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY | AUDCLNT_STREAMFLAGS_NOPERSIST;
+        check(client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 400000, 0, &format, nullptr),
+            L"Could not configure the Windows audio output");
+        check(client->SetEventHandle(buffer_ready.get()), L"Could not register the audio buffer event");
+        check(client->GetBufferSize(&capacity), L"Could not read the audio buffer size");
+        check(client->GetService(IID_PPV_ARGS(output.GetAddressOf())), L"Could not access the audio render buffer");
+    }
+
+    bool stop_and_reset() const {
+        return (SUCCEEDED(client->Stop())) && (SUCCEEDED(client->Reset()));
+    }
+};
+
 bool needs_new_output(HRESULT result) {
     return (result == AUDCLNT_E_DEVICE_INVALIDATED) || (result == AUDCLNT_E_RESOURCES_INVALIDATED) ||
         (result == AUDCLNT_E_SERVICE_NOT_RUNNING);
@@ -201,24 +228,9 @@ struct Player::Session {
         }
     }
 
-    void render_to(IMMDevice& device, const Event& output_changed) {
-        Event buffer_ready(false);
-        ComPtr<IAudioClient> client;
-        check(device.Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
-            reinterpret_cast<void**>(client.GetAddressOf())), L"Could not open the Windows audio output");
-
-        const WAVEFORMATEX format{WAVE_FORMAT_IEEE_FLOAT, 2, output_rate,
-            output_rate * sizeof(StereoFrame), sizeof(StereoFrame), 32, 0};
-        const DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
-            AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY | AUDCLNT_STREAMFLAGS_NOPERSIST;
-        check(client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 400000, 0, &format, nullptr),
-            L"Could not configure the Windows audio output");
-        check(client->SetEventHandle(buffer_ready.get()), L"Could not register the audio buffer event");
-        UINT32 capacity = 0;
-        check(client->GetBufferSize(&capacity), L"Could not read the audio buffer size");
-        ComPtr<IAudioRenderClient> output;
-        check(client->GetService(IID_PPV_ARGS(output.GetAddressOf())), L"Could not access the audio render buffer");
-
+    // Return false when the default output changes and this stream must be replaced.
+    bool render_to(AudioStream& stream, const Event& output_changed) {
+        const auto& [buffer_ready, client, output, capacity] = stream;
         uint64_t submitted = played;
         bool running = false;
         bool starved = false;
@@ -241,7 +253,7 @@ struct Player::Session {
                     playing.store(false, std::memory_order_relaxed);
                     set_state(PlaybackState::ended);
                     cancel();
-                    return;
+                    return true;
                 }
                 // Keep the output clock and spectrum continuous. Only the displayed file position wraps.
                 pass_origin = static_cast<double>(range.first) / output_rate;
@@ -288,45 +300,28 @@ struct Player::Session {
             // Once started, WASAPI drives rendering. Decoder writes only wake a stopped stream.
             const DWORD event_count = static_cast<DWORD>(std::size(events)) - (running ? 1 : 0);
             const DWORD reason = WaitForMultipleObjects(event_count, events, FALSE, INFINITE);
-            if ((reason == WAIT_OBJECT_0) || (reason == WAIT_OBJECT_0 + 1)) {
-                return;
+            if (reason == (WAIT_OBJECT_0 + 1)) {
+                return false;
+            }
+            if (reason == WAIT_OBJECT_0) {
+                return true;
             }
             if (reason == WAIT_FAILED) {
                 check(HRESULT_FROM_WIN32(GetLastError()), L"Could not wait for the audio output");
             }
         }
+        return true;
     }
 
-    void render() {
-        try {
-            check(CoInitializeEx(nullptr, COINIT_MULTITHREADED), L"Could not initialize Windows audio");
-            struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
-            DWORD task = 0;
-            const HANDLE scheduling = AvSetMmThreadCharacteristicsW(L"Audio", &task);
-            struct RevertScheduling {
-                HANDLE handle;
-                ~RevertScheduling() { if (handle != nullptr) { AvRevertMmThreadCharacteristics(handle); } }
-            } revert{scheduling};
-
-            ComPtr<IMMDeviceEnumerator> devices;
-            check(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
-                IID_PPV_ARGS(devices.GetAddressOf())), L"Could not find Windows audio outputs");
-            const auto notifications = Microsoft::WRL::Make<OutputNotifications>();
-            if (notifications == nullptr) {
-                throw std::bad_alloc();
-            }
-            const auto& output_changed = notifications->changed();
-            check(devices->RegisterEndpointNotificationCallback(notifications.Get()), L"Could not watch audio outputs");
-            struct Unregister {
-                IMMDeviceEnumerator& devices;
-                IMMNotificationClient* notifications;
-                ~Unregister() { devices.UnregisterEndpointNotificationCallback(notifications); }
-            } registration{*devices.Get(), notifications.Get()};
-
-            while (canceled.load(std::memory_order_relaxed) == false) {
-                try {
+    void render(IMMDeviceEnumerator& devices, const Event& output_changed, std::optional<AudioStream>& stream) {
+        while (canceled.load(std::memory_order_relaxed) == false) {
+            try {
+                if (WaitForSingleObject(output_changed.get(), 0) == WAIT_OBJECT_0) {
+                    stream.reset();
+                }
+                if (stream.has_value() == false) {
                     ComPtr<IMMDevice> device;
-                    const HRESULT result = devices->GetDefaultAudioEndpoint(eRender, eMultimedia, device.GetAddressOf());
+                    const HRESULT result = devices.GetDefaultAudioEndpoint(eRender, eMultimedia, device.GetAddressOf());
                     if (result == HRESULT_FROM_WIN32(ERROR_NOT_FOUND)) {
                         set_state(PlaybackState::waiting_for_output);
                         const HANDLE events[]{stop.get(), output_changed.get()};
@@ -334,25 +329,20 @@ struct Player::Session {
                         continue;
                     }
                     check(result, L"Could not select the default Windows audio output");
-                    render_to(*device.Get(), output_changed);
-                } catch (const AudioError& error) {
-                    if (needs_new_output(error.result) == false) {
-                        throw;
-                    }
-                    set_state(PlaybackState::waiting_for_output);
-                    const HANDLE events[]{stop.get(), output_changed.get()};
-                    WaitForMultipleObjects(static_cast<DWORD>(std::size(events)), events, FALSE, 500);
+                    stream.emplace(*device.Get());
                 }
-                if (state.load(std::memory_order_acquire) == PlaybackState::ended) {
-                    return;
+                if (render_to(*stream, output_changed) == false) {
+                    stream.reset();
                 }
+            } catch (const AudioError& error) {
+                if (needs_new_output(error.result) == false) {
+                    throw;
+                }
+                stream.reset();
+                set_state(PlaybackState::waiting_for_output);
+                const HANDLE events[]{stop.get(), output_changed.get()};
+                WaitForMultipleObjects(static_cast<DWORD>(std::size(events)), events, FALSE, 500);
             }
-        } catch (const AudioError& failure) {
-            wchar_t code[16]{};
-            swprintf_s(code, L"0x%08lX", static_cast<unsigned long>(failure.result));
-            fail(std::wstring(failure.message) + L" (" + code + L")");
-        } catch (const std::exception& failure) {
-            fail(message(failure));
         }
     }
 
@@ -400,7 +390,7 @@ struct Player::Session {
     }
 
     template<typename Reader>
-    void play_from(std::optional<Reader> decoder, std::jthread& renderer) {
+    void play_from(std::optional<Reader> decoder, Player& player) {
         if (canceled.load(std::memory_order_relaxed)) {
             return;
         }
@@ -411,7 +401,7 @@ struct Player::Session {
         if (on_changed) {
             on_changed();
         }
-        renderer = std::jthread([this] { render(); });
+        player.start_output(*this);
         uint64_t start = 0;
         bool full_pass = origin == (static_cast<double>(range.first) / output_rate);
         while (buffer_pass(*decoder)) {
@@ -451,14 +441,13 @@ struct Player::Session {
         }
     }
 
-    void play() {
-        std::jthread renderer;
+    void play(Player& player) {
         try {
             if (audio != nullptr) {
                 const auto frame = static_cast<uint64_t>(std::llround(origin * output_rate));
-                play_from(std::optional<EditedReader>(std::in_place, *audio, range, frame), renderer);
+                play_from(std::optional<EditedReader>(std::in_place, *audio, range, frame), player);
             } else {
-                play_from(std::optional<Decoder>(std::in_place, path, canceled, origin, seek_index.get()), renderer);
+                play_from(std::optional<Decoder>(std::in_place, path, canceled, origin, seek_index.get()), player);
             }
         } catch (const std::exception& failure) {
             if (canceled.load(std::memory_order_relaxed) == false) {
@@ -538,9 +527,10 @@ void Player::replace(std::wstring path, double position, bool playing, MediaInfo
             _session->cancel();
             CancelSynchronousIo(_worker.native_handle());
         }
+        _pending_output.reset();
         _session = std::move(next);
     }
-    _requests.notify_one();
+    _requests.notify_all();
     if (_on_changed) {
         _on_changed();
     }
@@ -656,13 +646,88 @@ bool Player::spectrum(SpectrumFrame& frame) const {
     return true;
 }
 
+void Player::start_output(Session& session) {
+    {
+        std::lock_guard lock(_mutex);
+        if (_session.get() != &session) {
+            return;
+        }
+        if (_renderer.joinable() == false) {
+            _renderer = std::jthread([this](std::stop_token stop) { render(stop); });
+        }
+        _pending_output = _session;
+    }
+    _requests.notify_all();
+}
+
+void Player::render(std::stop_token stop) {
+    std::shared_ptr<Session> session;
+    const auto next = [&](bool reuse) {
+        std::unique_lock lock(_mutex);
+        const auto ready = [&] { return _pending_output != nullptr; };
+        if (reuse) {
+            // Release the endpoint on EOF, failure or a slow file open. A seek normally takes a few ms.
+            if ((_session == session) || (_requests.wait_for(lock, stop, std::chrono::milliseconds(100), ready) == false)) {
+                return false;
+            }
+        } else if (_requests.wait(lock, stop, ready) == false) {
+            return false;
+        }
+        auto pending = std::move(_pending_output);
+        lock.unlock();
+        session = std::move(pending);
+        return true;
+    };
+
+    while (next(false)) {
+        try {
+            check(CoInitializeEx(nullptr, COINIT_MULTITHREADED), L"Could not initialize Windows audio");
+            struct Apartment { ~Apartment() { CoUninitialize(); } } apartment;
+            DWORD task = 0;
+            const HANDLE scheduling = AvSetMmThreadCharacteristicsW(L"Audio", &task);
+            struct RevertScheduling {
+                HANDLE handle;
+                ~RevertScheduling() { if (handle != nullptr) { AvRevertMmThreadCharacteristics(handle); } }
+            } revert{scheduling};
+
+            ComPtr<IMMDeviceEnumerator> devices;
+            check(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+                IID_PPV_ARGS(devices.GetAddressOf())), L"Could not find Windows audio outputs");
+            const auto notifications = Microsoft::WRL::Make<OutputNotifications>();
+            if (notifications == nullptr) {
+                throw std::bad_alloc();
+            }
+            const auto& output_changed = notifications->changed();
+            check(devices->RegisterEndpointNotificationCallback(notifications.Get()), L"Could not watch audio outputs");
+            struct Unregister {
+                IMMDeviceEnumerator& devices;
+                IMMNotificationClient* notifications;
+                ~Unregister() { devices.UnregisterEndpointNotificationCallback(notifications); }
+            } registration{*devices.Get(), notifications.Get()};
+
+            std::optional<AudioStream> stream;
+            do {
+                session->render(*devices.Get(), output_changed, stream);
+                // Stop and flush on the owning thread before a new timeline can submit any samples.
+            } while (stream.has_value() && stream->stop_and_reset() && next(true));
+        } catch (const AudioError& failure) {
+            wchar_t code[16]{};
+            swprintf_s(code, L"0x%08lX", static_cast<unsigned long>(failure.result));
+            session->fail(std::wstring(failure.message) + L" (" + code + L")");
+        } catch (const std::exception& failure) {
+            session->fail(message(failure));
+        }
+        session.reset();
+    }
+}
+
 void Player::run(std::stop_token stop) {
     std::shared_ptr<Session> session;
     std::unique_lock lock(_mutex);
     while (_requests.wait(lock, stop, [&] { return _session != session; })) {
         session = _session;
         lock.unlock();
-        session->play();
+        session->play(*this);
         lock.lock();
     }
 }

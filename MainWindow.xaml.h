@@ -11,7 +11,7 @@ namespace winrt::SoundDesk::implementation {
 
 struct MainWindow : MainWindowT<MainWindow> {
     MainWindow();
-    void open_file(std::wstring path);
+    explicit MainWindow(std::wstring initial_file);
 
     void open_click(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::RoutedEventArgs&);
     fire_and_forget file_action(const Windows::Foundation::IInspectable& sender, const Microsoft::UI::Xaml::RoutedEventArgs&);
@@ -39,6 +39,8 @@ struct MainWindow : MainWindowT<MainWindow> {
     void effect_changed(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs&);
 
 private:
+    void start_file(std::wstring path);
+    void open_file(std::wstring path);
     void choose_file();
     void toggle_playback();
     std::function<void()> refresh_callback();
@@ -59,6 +61,8 @@ private:
     void reset_editor();
     void show_editor(bool visible);
     void update_editor();
+    double effect_value();
+    void update_effect();
     void stop_audition();
     void display_revision(double position, bool playing);
     void save_copy();

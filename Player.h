@@ -39,6 +39,8 @@ private:
     std::shared_ptr<Session> current() const;
     void replace(std::wstring path, double position, bool playing, MediaInfo info,
         std::shared_ptr<const Mp3SeekIndex> index, RevisionPtr audio, FrameRange range);
+    void start_output(Session& session);
+    void render(std::stop_token stop);
     void run(std::stop_token stop);
 
     mutable std::mutex _mutex;
@@ -49,6 +51,8 @@ private:
     std::atomic_bool _loop{false};
     std::atomic_bool _visualize{true};
     const std::function<void()> _on_changed;
+    std::shared_ptr<Session> _pending_output;
+    std::jthread _renderer;
     std::jthread _worker;
 };
 

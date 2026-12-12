@@ -22,9 +22,10 @@ try {
     if ($LASTEXITCODE) { throw 'Could not generate test tone.' }
     & .\EditorTests.exe tone.wav normalized.wav tone
     if ($LASTEXITCODE) { throw 'WAV editing or playback failed.' }
-    foreach ($extension in 'mp3','aac','mpa','mp4') {
+    foreach ($extension in 'mp3','aac','mpa','m4a','mp4') {
+        $video = if ($extension -eq 'mp4') { @('-f','lavfi','-i','color=s=160x90','-map','1:v','-map','0:a','-c:v','mpeg4') } else { @() }
         $codec = if ($extension -eq 'mpa') { @('-c:a','mp2','-f','mp2') } else { @() }
-        & ffmpeg.exe -v error -i tone.wav -t 2 -ar 44100 @codec "fixture.$extension"
+        & ffmpeg.exe -v error -i tone.wav @video -t 2 -ar 44100 @codec "fixture.$extension"
         if ($LASTEXITCODE) { throw "Could not generate $extension fixture." }
         & .\EditorTests.exe "fixture.$extension" "$extension.wav"
         if ($LASTEXITCODE) { throw "Editing $extension failed." }

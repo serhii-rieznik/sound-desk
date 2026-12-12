@@ -6,9 +6,12 @@
 #include <Windows.h>
 
 #include <algorithm>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <optional>
+#include <xmmintrin.h>
 
 namespace sounddesk {
 namespace {
@@ -19,6 +22,32 @@ float display_sample(float sample) {
     return std::isfinite(sample) ? std::clamp(sample, -1.0f, 1.0f) : 0.0f;
 }
 
+}
+
+void WaveformPeak::include(std::span<const StereoFrame> samples) {
+    // Reduce two stereo frames per lane pair, then clamp once for the entire bucket.
+    static_assert((2 * sizeof(StereoFrame)) == sizeof(__m128));
+    __m128 lows = _mm_set1_ps(1.f);
+    __m128 highs = _mm_set1_ps(-1.f);
+    size_t i = 0;
+    for (; (i + 1) < samples.size(); i += 2) {
+        __m128 pair;
+        std::memcpy(&pair, &samples[i], sizeof(pair));
+        const auto magnitude = _mm_andnot_ps(_mm_set1_ps(-0.f), pair);
+        const auto finite = _mm_and_ps(pair, _mm_cmple_ps(magnitude, _mm_set1_ps(FLT_MAX)));
+        lows = _mm_min_ps(lows, finite);
+        highs = _mm_max_ps(highs, finite);
+    }
+    lows = _mm_max_ps(_mm_set1_ps(-1.f), _mm_min_ps(lows, _mm_movehl_ps(lows, lows)));
+    highs = _mm_min_ps(_mm_set1_ps(1.f), _mm_max_ps(highs, _mm_movehl_ps(highs, highs)));
+    WaveformPeak peak;
+    std::memcpy(&peak.low, &lows, sizeof(peak.low));
+    std::memcpy(&peak.high, &highs, sizeof(peak.high));
+    if (i < samples.size()) {
+        const StereoFrame tail{display_sample(samples[i].left), display_sample(samples[i].right)};
+        peak.merge({tail, tail});
+    }
+    merge(peak);
 }
 
 void WaveformPeak::merge(const WaveformPeak& peak) {
@@ -94,7 +123,7 @@ std::shared_ptr<const WaveformData> WaveformLoader::scan(const std::shared_ptr<R
         data.mono = decoder.info().channels == 1;
         data.peaks.reserve(peak_limit);
         uint64_t remaining = 0;
-        auto publish_at = Clock::now() + 150ms;
+        auto publish_at = Clock::now() + 50ms;
         while (request->canceled.load(std::memory_order_relaxed) == false) {
             const auto samples = decoder.read();
             if (samples.empty()) {
@@ -105,9 +134,8 @@ std::shared_ptr<const WaveformData> WaveformLoader::scan(const std::shared_ptr<R
                 data.complete = true;
                 break;
             }
-            for (const auto& frame : samples) {
-                const StereoFrame sample{display_sample(frame.left), display_sample(frame.right)};
-                const WaveformPeak peak{sample, sample};
+            auto pending = samples;
+            while (pending.empty() == false) {
                 if (remaining == 0) {
                     // Coarsen adjacent buckets together so the full timeline stays in bounded memory.
                     if (data.peaks.size() == peak_limit) {
@@ -119,12 +147,13 @@ std::shared_ptr<const WaveformData> WaveformLoader::scan(const std::shared_ptr<R
                         data.peaks.resize(peak_limit / 2);
                         data.frames_per_peak *= 2;
                     }
-                    data.peaks.push_back(peak);
+                    data.peaks.emplace_back();
                     remaining = data.frames_per_peak;
-                } else {
-                    data.peaks.back().merge(peak);
                 }
-                --remaining;
+                const auto count = std::min(pending.size(), remaining);
+                data.peaks.back().include(pending.first(count));
+                pending = pending.subspan(count);
+                remaining -= count;
             }
             data.frames += samples.size();
             const auto now = Clock::now();

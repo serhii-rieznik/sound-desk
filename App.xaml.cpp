@@ -7,22 +7,20 @@
 #include <filesystem>
 
 namespace winrt::SoundDesk::implementation {
+namespace {
 
-void App::OnLaunched(const Microsoft::UI::Xaml::LaunchActivatedEventArgs& args) {
+std::wstring launch_path(const Microsoft::UI::Xaml::LaunchActivatedEventArgs& args) {
     using namespace Microsoft::Windows::AppLifecycle;
     UINT32 package_name_length = 0;
     const bool unpackaged = (GetCurrentPackageFullName(&package_name_length, nullptr) == APPMODEL_ERROR_NO_PACKAGE);
     const auto activation = unpackaged ? AppActivationArguments{ nullptr } : AppInstance::GetCurrent().GetActivatedEventArgs();
-    const auto window = make_self<MainWindow>();
-    _window = *window;
-    _window.Activate();
 
     if ((activation != nullptr) && (activation.Kind() == ExtendedActivationKind::File)) {
         const auto files = activation.Data().as<Windows::ApplicationModel::Activation::IFileActivatedEventArgs>().Files();
         if (files.Size() > 0) {
-            window->open_file(files.GetAt(0).Path().c_str());
+            return files.GetAt(0).Path().c_str();
         }
-        return;
+        return {};
     }
 
     hstring arguments = unpackaged ? hstring{} : args.Arguments();
@@ -34,6 +32,7 @@ void App::OnLaunched(const Microsoft::UI::Xaml::LaunchActivatedEventArgs& args) 
     }
     const std::wstring command = arguments.empty() ? GetCommandLineW() : L"SoundDesk.exe " + std::wstring(arguments);
     int count = 0;
+    std::wstring file;
     LPWSTR* paths = CommandLineToArgvW(command.c_str(), &count);
     if (paths != nullptr) {
         if (count > 1) {
@@ -43,11 +42,19 @@ void App::OnLaunched(const Microsoft::UI::Xaml::LaunchActivatedEventArgs& args) 
                 path = std::filesystem::absolute(path, error);
             }
             if (path.is_absolute()) {
-                window->open_file(path.native());
+                file = path.native();
             }
         }
         LocalFree(paths);
     }
+    return file;
+}
+
+}
+
+void App::OnLaunched(const Microsoft::UI::Xaml::LaunchActivatedEventArgs& args) {
+    _window = *make_self<MainWindow>(launch_path(args));
+    _window.Activate();
 }
 
 }

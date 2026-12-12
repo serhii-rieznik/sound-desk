@@ -2,6 +2,7 @@
 
 #include "Waveform.h"
 
+#include <optional>
 #include <span>
 
 namespace sounddesk {
@@ -23,11 +24,12 @@ public:
         const std::atomic_bool& canceled);
 
     FrameRange whole() const { return {0, _waveform->frames}; }
+    FrameRange preview_range(FrameRange selection, double position) const;
     const std::shared_ptr<const WaveformData>& waveform() const { return _waveform; }
     void read(uint64_t first, std::span<StereoFrame> samples) const;
     std::shared_ptr<const WaveformData> detail(FrameRange view, const std::atomic_bool& canceled) const;
     RevisionPtr normalize(FrameRange range, double db, const std::atomic_bool& canceled) const;
-    RevisionPtr pitch(FrameRange range, double semitones, bool preview, const std::atomic_bool& canceled) const;
+    RevisionPtr pitch(FrameRange range, double semitones, std::optional<FrameRange> preview, const std::atomic_bool& canceled) const;
     void save(const std::wstring& path, const std::atomic_bool& canceled) const;
 
 private:

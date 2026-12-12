@@ -106,11 +106,23 @@ void MainWindow::update_editor() {
     const auto tools = busy ? Visibility::Collapsed : Visibility::Visible;
     RangeTools().Visibility(_show_spectrum ? Visibility::Collapsed : tools);
     EditTools().Visibility(tools);
-    CancelEdit().Visibility(busy ? Visibility::Visible : Visibility::Collapsed);
-    Preview().Visibility(tools);
-    ApplyEdit().Visibility(tools);
-    SaveCopy().Visibility(tools);
-    Preview().Content(box_value(_audition ? L"Stop" : L"Preview"));
+    JobTools().Visibility(busy ? Visibility::Visible : Visibility::Collapsed);
+    JobProgress().IsActive(busy);
+    const auto width = Plot().ActualWidth();
+    const bool stacked = width < 750;
+    PitchTools().RowSpacing(stacked ? 6 : 0);
+    Grid::SetColumn(CentsTools(), stacked ? 0 : 1);
+    Grid::SetRow(CentsTools(), stacked ? 1 : 0);
+    Grid::SetColumnSpan(SemitonesTools(), stacked ? 2 : 1);
+    Grid::SetColumnSpan(CentsTools(), stacked ? 2 : 1);
+    const bool compact = width < 540;
+    PreviewIcon().Visibility(compact ? Visibility::Collapsed : Visibility::Visible);
+    PreviewIcon().Glyph(_audition ? L"\uE71A" : L"\uE768");
+    PreviewLabel().Text(_audition ? L"Stop" : L"Preview");
+    Automation::AutomationProperties::SetName(Preview(), PreviewLabel().Text());
+    ApplyEdit().Content(box_value(compact ? L"Apply" : selected ? L"Apply to selection" : L"Apply to track"));
+    EditHint().Visibility(width < 670 ? Visibility::Collapsed : Visibility::Visible);
+    update_effect();
     PlayRange().IsEnabled(ready && selected);
     ClearRange().IsEnabled(selected);
     Undo().IsEnabled(ready && (_revision > 0));
@@ -120,17 +132,43 @@ void MainWindow::update_editor() {
             static_cast<double>(_selection.end) / output_rate)
         : std::wstring(L"Entire track");
     PlotTitle().Text(hstring(description));
-    PlotTitle().MaxWidth(std::max(0., Plot().ActualWidth() - (_show_spectrum ? 210 : 350)));
+    PlotTitle().MaxWidth(std::max(0., width - (_show_spectrum ? 210 : 350)));
     PlotUnits().Visibility(Visibility::Collapsed);
     Automation::AutomationProperties::SetName(Plot(), L"Drag to select audio, click to seek and scroll to zoom.");
 }
 
+double MainWindow::effect_value() {
+    return Effect().SelectedIndex() == 1 ? Semitones().Value() + Cents().Value() / 100 : Peak().Value();
+}
+
+void MainWindow::update_effect() {
+    if (_editing == false) {
+        return;
+    }
+    const bool pitch = Effect().SelectedIndex() == 1;
+    const double value = effect_value();
+    const wchar_t* hint = _selection.size() > 0 ? L"From selection start · up to 8 s" : L"From playhead · up to 8 s";
+    const bool valid = std::isfinite(value) && ((pitch == false) || ((value != 0) && (std::abs(value) <= 12)));
+    if (_audition) {
+        hint = L"Stop to return to the playhead";
+    } else if (std::isfinite(value) == false) {
+        hint = L"Enter an effect value";
+    } else if (valid == false) {
+        hint = value == 0 ? L"Choose a pitch shift" : L"Stay within one octave";
+    }
+    ApplyEdit().IsEnabled(valid);
+    Preview().IsEnabled(valid || _audition);
+    ResetEffect().IsEnabled(pitch ? ((Semitones().Value() != 0) || (Cents().Value() != 0)) : (value != -1));
+    EditHint().Text(hint);
+}
+
 void MainWindow::effect_changed(const IInspectable&, const SelectionChangedEventArgs&) {
-    if (LevelTools() && PitchTools()) {
+    if (PeakTools() && PitchTools()) {
         const bool pitch = Effect().SelectedIndex() == 1;
-        LevelTools().Visibility(pitch ? Visibility::Collapsed : Visibility::Visible);
+        PeakTools().Visibility(pitch ? Visibility::Collapsed : Visibility::Visible);
         PitchTools().Visibility(pitch ? Visibility::Visible : Visibility::Collapsed);
         stop_audition();
+        update_effect();
     }
 }
 
@@ -220,7 +258,14 @@ void MainWindow::edit_click(const IInspectable& sender, const RoutedEventArgs&) 
         return;
     }
     stop_audition();
-    if (sender == ClearRange()) {
+    if (sender == ResetEffect()) {
+        if (Effect().SelectedIndex() == 1) {
+            Semitones().Value(0);
+            Cents().Value(0);
+        } else {
+            Peak().Value(-1);
+        }
+    } else if (sender == ClearRange()) {
         _selection = {};
         draw_selection();
         update_editor();
@@ -242,6 +287,10 @@ void MainWindow::edit_shortcut(const Input::KeyboardAccelerator& accelerator,
     const Input::KeyboardAcceleratorInvokedEventArgs& args) {
     using Windows::System::VirtualKey;
     const auto key = accelerator.Key();
+    if (((key == VirtualKey::A) || (key == VirtualKey::Z) || (key == VirtualKey::Y)) &&
+        Input::FocusManager::GetFocusedElement(Root().XamlRoot()).try_as<TextBox>()) {
+        return;
+    }
     if (key == VirtualKey::E) {
         edit_click(EditButton(), nullptr);
     } else if (key == VirtualKey::Escape) {
@@ -282,12 +331,26 @@ fire_and_forget MainWindow::run_job(Job job, std::wstring destination) {
     const auto original = _history.empty() ? nullptr : _history[_revision];
     const auto range = scope();
     const bool pitch = Effect().SelectedIndex() == 1;
-    const double value = pitch ? Semitones().Value() + Cents().Value() / 100 : Peak().Value();
+    const double value = effect_value();
     if (((job == Job::preview) || (job == Job::apply)) && (std::isfinite(value) == false)) {
         _ui_error = L"Enter an effect value.";
         refresh();
         co_return;
     }
+    std::optional<FrameRange> preview;
+    if (job == Job::preview) {
+        if (_seek_pending) {
+            commit_seek(_seek_position);
+        }
+        _return_position = _player.position();
+        preview = original->preview_range(_selection, _return_position);
+        if (preview->size() == 0) {
+            _ui_error = L"Move the playhead before the end to preview.";
+            refresh();
+            co_return;
+        }
+    }
+    const auto session = _session;
     _ui_error.clear();
     const auto canceled = _job = std::make_shared<std::atomic_bool>(false);
     _saving = job == Job::save;
@@ -305,14 +368,14 @@ fire_and_forget MainWindow::run_job(Job job, std::wstring destination) {
         } else if (job == Job::save) {
             original->save(destination, *canceled);
         } else if (pitch) {
-            result = original->pitch(range, value, job == Job::preview, *canceled);
+            result = original->pitch(range, value, preview, *canceled);
         } else {
             result = original->normalize(range, value, *canceled);
         }
     } catch (const std::exception& failure) {
         error = to_hstring(failure.what()).c_str();
     }
-    queue.TryEnqueue([weak, job, range, canceled, result = std::move(result), error = std::move(error)] {
+    queue.TryEnqueue([weak, job, preview, session, canceled, result = std::move(result), error = std::move(error)] {
         const auto window = weak.get();
         if ((window == nullptr) || window->_closed || (window->_job != canceled)) {
             return;
@@ -338,12 +401,13 @@ fire_and_forget MainWindow::run_job(Job job, std::wstring destination) {
         } else if (job == Job::prepare) {
             history.push_back(result);
             window->_saved = result;
-        } else if (job == Job::preview) {
-            window->_audition = true;
-            window->_return_position = status.position;
-            window->_resume = status.wants_playback;
-            const auto end = std::min(range.end, range.first + 8 * output_rate);
-            window->_player.listen(result, {range.first, end}, 0, true);
+        } else if (preview) {
+            // A seek during processing takes precedence over the earlier preview request.
+            if ((status.session_id == session) && (window->_seek_pending == false)) {
+                window->_audition = true;
+                window->_resume = status.wants_playback;
+                window->_player.listen(result, *preview, static_cast<double>(preview->first) / output_rate, true);
+            }
         } else {
             history.resize(window->_revision + 1);
             history.push_back(result);

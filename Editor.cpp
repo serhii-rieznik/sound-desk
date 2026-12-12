@@ -190,15 +190,15 @@ void Revision::update_peaks(WaveformData& data, uint64_t offset, FrameRange rang
     const FrameRange aligned{offset + index * step, offset + std::min(data.frames, stop * step)};
     uint64_t remaining = 0;
     for_blocks(*this, aligned, canceled, [&](std::span<const StereoFrame> samples) {
-        for (const auto& frame : samples) {
-            const StereoFrame sample{std::clamp(frame.left, -1.f, 1.f), std::clamp(frame.right, -1.f, 1.f)};
+        while (samples.empty() == false) {
             if (remaining == 0) {
-                data.peaks[index++] = {sample, sample};
+                data.peaks[index++] = {};
                 remaining = step;
-            } else {
-                data.peaks[index - 1].merge({sample, sample});
             }
-            --remaining;
+            const auto count = std::min(samples.size(), remaining);
+            data.peaks[index - 1].include(samples.first(count));
+            samples = samples.subspan(count);
+            remaining -= count;
         }
     });
 }
@@ -219,6 +219,14 @@ std::shared_ptr<const WaveformData> Revision::detail(FrameRange view, const std:
     data->peaks.resize((view.size() + data->frames_per_peak - 1) / data->frames_per_peak);
     update_peaks(*data, view.first, view, canceled);
     return data;
+}
+
+FrameRange Revision::preview_range(FrameRange selection, double position) const {
+    if (selection.size() == 0) {
+        selection = whole();
+        selection.first = std::min(selection.end, static_cast<uint64_t>(std::llround(position * output_rate)));
+    }
+    return {selection.first, std::min(selection.end, selection.first + 8 * output_rate)};
 }
 
 RevisionPtr Revision::normalize(FrameRange range, double db, const std::atomic_bool& canceled) const {
@@ -242,15 +250,15 @@ RevisionPtr Revision::normalize(FrameRange range, double db, const std::atomic_b
     return next;
 }
 
-RevisionPtr Revision::pitch(FrameRange range, double semitones, bool preview, const std::atomic_bool& canceled) const {
+RevisionPtr Revision::pitch(FrameRange range, double semitones, std::optional<FrameRange> preview,
+    const std::atomic_bool& canceled) const {
     if ((semitones == 0) || (std::abs(semitones) > 12)) {
         throw std::invalid_argument("Choose a nonzero shift within one octave.");
     }
-    if ((range.first >= range.end) || (range.end > whole().end)) {
+    const auto changed = preview.value_or(range);
+    if ((changed.first < range.first) || (changed.end > range.end) || (range.end > whole().end)) {
         throw std::invalid_argument("Select a nonempty part of the track.");
     }
-    const uint64_t length = preview ? std::min<uint64_t>(range.size(), 8 * output_rate) : range.size();
-    const FrameRange changed{range.first, range.first + length};
     auto next = split(changed);
     auto cache = std::make_shared<Cache>();
     signalsmith::stretch::SignalsmithStretch<float> stretch(0);
@@ -264,7 +272,7 @@ RevisionPtr Revision::pitch(FrameRange range, double semitones, bool preview, co
     std::vector<float> channels(4 * block);
     float* input[]{channels.data(), channels.data() + block};
     float* output[]{channels.data() + 2 * block, channels.data() + 3 * block};
-    uint64_t cursor = range.first;
+    uint64_t cursor = changed.first;
     auto feed = [&](size_t count) {
         const size_t available = std::min(count, range.end - cursor);
         read(cursor, std::span(frames).first(available));
@@ -277,16 +285,17 @@ RevisionPtr Revision::pitch(FrameRange range, double semitones, bool preview, co
     feed(lead);
     stretch.outputSeek(input, static_cast<int>(lead));
     const auto fade = std::min<uint64_t>(output_rate / 200, range.size() / 4);
-    for (uint64_t at = 0; at < length; at += block_size) {
+    // Keep fades at the actual edit boundaries, even when previewing partway through the track.
+    for (uint64_t at = changed.first; at < changed.end; at += block_size) {
         check_cancel(canceled);
-        const size_t count = std::min(block_size, length - at);
+        const size_t count = std::min(block_size, changed.end - at);
         feed(count);
         stretch.process(input, static_cast<int>(count), output, static_cast<int>(count));
-        const bool blend = ((range.first > 0) && (at < fade)) ||
-            ((range.end < whole().end) && ((at + count + fade) > range.size()));
+        const bool blend = ((range.first > 0) && ((at - range.first) < fade)) ||
+            ((range.end < whole().end) && ((at + count + fade) > range.end));
         const auto samples = std::span(frames).first(count);
         if (blend) {
-            read(range.first + at, samples);
+            read(at, samples);
         }
         for (size_t i = 0; i < count; ++i) {
             StereoFrame wet{output[0][i], output[1][i]};
@@ -294,8 +303,8 @@ RevisionPtr Revision::pitch(FrameRange range, double semitones, bool preview, co
                 throw std::runtime_error("Pitch processing failed.");
             }
             if (blend) {
-                const auto before = range.first > 0 ? at + i : fade;
-                const auto after = range.end < whole().end ? range.size() - at - i - 1 : fade;
+                const auto before = range.first > 0 ? at - range.first + i : fade;
+                const auto after = range.end < whole().end ? range.end - at - i - 1 : fade;
                 const float mix = static_cast<float>(std::min({fade, before, after})) / static_cast<float>(fade);
                 wet.left = std::lerp(samples[i].left, wet.left, mix);
                 wet.right = std::lerp(samples[i].right, wet.right, mix);

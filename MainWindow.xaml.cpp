@@ -86,9 +86,19 @@ std::wstring_view state_text(sounddesk::PlaybackState state) {
 
 }
 
-MainWindow::MainWindow() : _player(refresh_callback()), _waveform(refresh_callback()) {
+MainWindow::MainWindow() : MainWindow(std::wstring{}) {}
+
+MainWindow::MainWindow(std::wstring initial_file) : _player(refresh_callback()), _waveform(refresh_callback()) {
+    // Let Windows audio setup and decoding overlap construction of the XAML tree.
+    _player.visualize(false);
+    if (initial_file.empty() == false) {
+        start_file(std::move(initial_file));
+    }
     InitializeComponent();
-    const auto parameter_changed = [this](auto&&, auto&&) { stop_audition(); };
+    const auto parameter_changed = [this](auto&&, auto&&) {
+        stop_audition();
+        update_effect();
+    };
     Peak().ValueChanged(parameter_changed);
     Semitones().ValueChanged(parameter_changed);
     Cents().ValueChanged(parameter_changed);
@@ -135,9 +145,10 @@ MainWindow::MainWindow() : _player(refresh_callback()), _waveform(refresh_callba
     Root().PreviewKeyUp(handle_space);
 
     using namespace std::chrono_literals;
-    _player.visualize(false);
     SpectrumFill().Points(PointCollection{});
     SpectrumLine().Points(PointCollection{});
+    WaveformLeft().Points(PointCollection{});
+    WaveformRight().Points(PointCollection{});
     _timer = DispatcherQueue().CreateTimer();
     _timer.Interval(33ms);
     _timer.Tick([this](auto&&, auto&&) { animate(); });
@@ -145,11 +156,17 @@ MainWindow::MainWindow() : _player(refresh_callback()), _waveform(refresh_callba
     _seek_timer = DispatcherQueue().CreateTimer();
     _seek_timer.Interval(120ms);
     _seek_timer.IsRepeating(false);
-    _seek_timer.Tick([this](auto&&, auto&&) {
+    const auto finish_slider_seek = [this](auto&&, auto&&) {
+        if ((_seek_pending == false) || _plot_pointer.has_value()) {
+            return;
+        }
+        _seek_timer.Stop();
         commit_seek(_seek_position);
         _seek_pending = false;
         refresh();
-    });
+    };
+    _seek_timer.Tick(finish_slider_seek);
+    Seek().AddHandler(UIElement::PointerReleasedEvent(), box_value(Input::PointerEventHandler{finish_slider_seek}), true);
     _window_changed = AppWindow().Changed([this](auto&&, auto&&) { update_visibility(); });
     AppWindow().Closing([this](auto&&, const Microsoft::UI::Windowing::AppWindowClosingEventArgs& args) {
         args.Cancel(confirm_discard() == false);
@@ -178,13 +195,17 @@ void MainWindow::open_file(std::wstring path) {
     _seek_pending = false;
     _plot_pointer.reset();
     Plot().ReleasePointerCaptures();
+    start_file(std::move(path));
+    refresh();
+}
+
+void MainWindow::start_file(std::wstring path) {
     try {
         _player.open(path);
         _waveform.open(std::move(path));
     } catch (const std::exception&) {
         _ui_error = L"Could not start playback.";
     }
-    refresh();
 }
 
 void MainWindow::choose_file() {
@@ -474,7 +495,7 @@ std::function<void()> MainWindow::refresh_callback() {
         }
         if (queue.TryEnqueue([weak, queued] {
             queued->store(false);
-            if (const auto window = weak.get(); window && (window->_closed == false)) {
+            if (const auto window = weak.get(); window && (window->_timer != nullptr) && (window->_closed == false)) {
                 window->refresh();
             }
         }) == false) {
@@ -531,7 +552,7 @@ void MainWindow::refresh() {
         if (ruler_changed) {
             draw_axes();
         }
-        if (waveform_changed || ruler_changed || session_changed) {
+        if (waveform_changed || ruler_changed || (session_changed && (waveform == nullptr))) {
             draw_waveform();
         }
     }
@@ -764,8 +785,8 @@ void MainWindow::draw_waveform() {
     Canvas::SetLeft(WaveformStatus(), plot_left);
     Canvas::SetTop(WaveformStatus(), plot_top + height * 0.5 - 24);
 
-    PointCollection left;
-    PointCollection right;
+    std::vector<Point> left;
+    std::vector<Point> right;
     if (has_peaks) {
         const double timeline_frames = _editing ? static_cast<double>(_view.size()) : _duration * sounddesk::output_rate;
         const double shown_frames = std::min(timeline_frames, static_cast<double>(data->frames));
@@ -776,19 +797,21 @@ void MainWindow::draw_waveform() {
         const size_t peaks = last_peak - first_peak;
         const size_t columns = std::min(peaks, static_cast<size_t>(std::clamp(std::ceil(extent), 1., 2048.)));
         const double amplitude = height * (_mono_waveform ? 0.46 : 0.23);
-        std::vector<Point> left_bottom;
-        std::vector<Point> right_bottom;
-        left_bottom.reserve(columns + 1);
-        right_bottom.reserve(columns + 1);
+        const auto points = 2 * (columns + 1);
+        left.resize(points);
+        if (_mono_waveform == false) {
+            right.resize(points);
+        }
         const double left_center = plot_top + height * (_mono_waveform ? 0.5 : 0.25);
         const double right_center = plot_top + height * 0.75;
-        auto append = [&](const sounddesk::WaveformPeak& peak, double raw_x) {
+        const auto append = [&](size_t column, const sounddesk::WaveformPeak& peak, double raw_x) {
             const auto x = static_cast<float>(raw_x);
-            left.Append({x, static_cast<float>(left_center - amplitude * peak.high.left)});
-            left_bottom.push_back({x, static_cast<float>(left_center - amplitude * peak.low.left)});
+            const auto bottom = points - 1 - column;
+            left[column] = {x, static_cast<float>(left_center - amplitude * peak.high.left)};
+            left[bottom] = {x, static_cast<float>(left_center - amplitude * peak.low.left)};
             if (_mono_waveform == false) {
-                right.Append({x, static_cast<float>(right_center - amplitude * peak.high.right)});
-                right_bottom.push_back({x, static_cast<float>(right_center - amplitude * peak.low.right)});
+                right[column] = {x, static_cast<float>(right_center - amplitude * peak.high.right)};
+                right[bottom] = {x, static_cast<float>(right_center - amplitude * peak.low.right)};
             }
         };
         for (size_t column = 0; column < columns; ++column) {
@@ -799,20 +822,14 @@ void MainWindow::draw_waveform() {
                 peak.merge(data->peaks[i]);
             }
             const double offset = std::max(0., static_cast<double>(first) * data->frames_per_peak - start);
-            append(peak, plot_left + width * offset / timeline_frames);
+            append(column, peak, plot_left + width * offset / timeline_frames);
             if (column + 1 == columns) {
-                append(peak, plot_left + extent);
+                append(columns, peak, plot_left + extent);
             }
         }
-        for (auto point = left_bottom.rbegin(); point != left_bottom.rend(); ++point) {
-            left.Append(*point);
-        }
-        for (auto point = right_bottom.rbegin(); point != right_bottom.rend(); ++point) {
-            right.Append(*point);
-        }
     }
-    WaveformLeft().Points(left);
-    WaveformRight().Points(right);
+    WaveformLeft().Points().ReplaceAll(left);
+    WaveformRight().Points().ReplaceAll(right);
 }
 
 double MainWindow::plot_fraction(double x) {
