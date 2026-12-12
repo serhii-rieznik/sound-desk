@@ -41,6 +41,7 @@ public:
     ~Decoder();
 
     const MediaInfo& info() const;
+    std::optional<MediaFileStamp> file_stamp() const;
     void rewind();
     std::span<const StereoFrame> read();
     std::shared_ptr<const Mp3SeekIndex> mp3_seek_index(const MediaFileStamp& file) const;

@@ -73,7 +73,7 @@
       <ExternalWarningLevel>TurnOffAllWarnings</ExternalWarningLevel>
       <RuntimeLibrary Condition="'$(Configuration)' == 'Debug'">MultiThreadedDebug</RuntimeLibrary>
       <RuntimeLibrary Condition="'$(Configuration)' == 'Release'">MultiThreaded</RuntimeLibrary>
-      <AdditionalOptions>/bigobj /utf-8 /external:I "$(FFmpegRoot)\include" %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/bigobj /utf-8 /external:I "$(FFmpegRoot)\include" /external:I "$(MSBuildProjectDirectory)\build\deps\editor" %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -101,7 +101,7 @@
     <Page Include="MainWindow.xaml" />
     <Midl Include="MainWindow.idl" />
     <None Include="packages.config" />
-    <ClInclude Include="pch.h;AudioTypes.h;Decoder.h;Player.h;Spectrum.h;Waveform.h" />
+    <ClInclude Include="pch.h;AudioTypes.h;Decoder.h;Editor.h;Player.h;Spectrum.h;Waveform.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>
@@ -117,7 +117,8 @@
     <ClCompile Include="MainWindow.xaml.cpp">
       <DependentUpon>MainWindow.xaml</DependentUpon>
     </ClCompile>
-    <ClCompile Include="Decoder.cpp;Player.cpp;Spectrum.cpp;Waveform.cpp">
+    <ClCompile Include="MainWindow.Editor.cpp" />
+    <ClCompile Include="Decoder.cpp;Editor.cpp;Player.cpp;Spectrum.cpp;Waveform.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
   </ItemGroup>

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "AudioTypes.h"
+#include "Editor.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -20,6 +20,8 @@ public:
     ~Player();
 
     void open(std::wstring path);
+    void listen(RevisionPtr audio, FrameRange range, double position, bool playing);
+    void resume_source(std::shared_ptr<const Mp3SeekIndex> index);
     void toggle();
     void loop(bool enabled);
     void seek(double seconds);
@@ -35,7 +37,8 @@ private:
     struct Session;
 
     std::shared_ptr<Session> current() const;
-    void replace(std::wstring path, double position, bool playing, MediaInfo info, std::shared_ptr<const Mp3SeekIndex> index);
+    void replace(std::wstring path, double position, bool playing, MediaInfo info,
+        std::shared_ptr<const Mp3SeekIndex> index, RevisionPtr audio, FrameRange range);
     void run(std::stop_token stop);
 
     mutable std::mutex _mutex;

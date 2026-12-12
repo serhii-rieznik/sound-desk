@@ -24,6 +24,25 @@ $ffmpegLibraries = foreach ($library in 'avcodec', 'avformat', 'avutil', 'swresa
     $files[0].FullName
 }
 $build = Join-Path $PSScriptRoot 'build'
+$editor = Join-Path $build 'deps\editor'
+New-Item -ItemType Directory -Force (Join-Path $editor 'signalsmith-linear') | Out-Null
+function Get-EditorHeader($path, $source, $hash) {
+    $target = Join-Path $editor $path
+    if (-not (Test-Path -LiteralPath $target)) {
+        Invoke-WebRequest "https://raw.githubusercontent.com/$source" -UseBasicParsing -OutFile $target
+    }
+    if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $hash) {
+        throw "Unexpected content in $target. Remove the cached header and rebuild."
+    }
+}
+$stretch = 'Signalsmith-Audio/signalsmith-stretch/a670068d9aeb64913331d5cc29337b19a457a7df'
+$linear = 'Signalsmith-Audio/linear/7bb1c8f36794d6980080ce817c91f8da8fe56a66'
+$dr = 'mackron/dr_libs/dfbebc36e7a17a0f9511798c1bd77d96f0e74413'
+Get-EditorHeader 'signalsmith-stretch.h' "$stretch/signalsmith-stretch.h" '1188667959AC19DD40C0A6ABBCE694E44705615EC4F0E8DB8AF0F1CFB4C5DEA7'
+Get-EditorHeader 'signalsmith-linear\fft.h' "$linear/fft.h" 'FB55F69AC14CDBAC66B9C76053069FF63BC36D18AF20D8C028B9ACC0AAD6516A'
+Get-EditorHeader 'signalsmith-linear\stft.h' "$linear/stft.h" '20F3695BB8D162CF4B3F1AACDCA477F0C8A301FFEBD6FEC53B437E9CE623462B'
+Get-EditorHeader 'dr_wav.h' "$dr/dr_wav.h" 'B5E762ADF507B1D7ED02BC479475B5520A80522F32FA8E25701C4279E50F5969'
+
 $buildId = [guid]::NewGuid().ToString('N')
 $layoutKind = if ($Portable) { 'portable' } else { 'deploy' }
 $layout = (New-Item -ItemType Directory (Join-Path $build "$layoutKind-x64-$version-$buildId")).FullName

@@ -25,6 +25,7 @@ struct WaveformPeak {
 struct WaveformData {
     std::vector<WaveformPeak> peaks;
     std::shared_ptr<const Mp3SeekIndex> seek_index;
+    std::shared_ptr<const MediaFileStamp> source;
     uint64_t frames = 0;
     uint64_t frames_per_peak = 1;
     bool mono = false;

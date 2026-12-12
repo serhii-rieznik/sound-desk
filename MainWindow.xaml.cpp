@@ -7,6 +7,7 @@
 #include <shlobj.h>
 #include <winrt/Microsoft.UI.Input.h>
 #include <winrt/Windows.UI.Core.h>
+#include <winrt/Windows.System.h>
 
 #include <algorithm>
 #include <chrono>
@@ -39,6 +40,9 @@ std::wstring time_text(double seconds) {
 }
 
 std::wstring ruler_text(double seconds, double step) {
+    if (step < 0.1) {
+        return std::format(L"{:.3f}s", seconds);
+    }
     if (step < 1) {
         return std::format(L"{:.1f}s", seconds);
     }
@@ -84,6 +88,10 @@ std::wstring_view state_text(sounddesk::PlaybackState state) {
 
 MainWindow::MainWindow() : _player(refresh_callback()), _waveform(refresh_callback()) {
     InitializeComponent();
+    const auto parameter_changed = [this](auto&&, auto&&) { stop_audition(); };
+    Peak().ValueChanged(parameter_changed);
+    Semitones().ValueChanged(parameter_changed);
+    Cents().ValueChanged(parameter_changed);
     check_hresult(m_inner.as<IWindowNative>()->get_WindowHandle(&_hwnd));
     ExtendsContentIntoTitleBar(true);
     SetTitleBar(TitleArea());
@@ -143,9 +151,13 @@ MainWindow::MainWindow() : _player(refresh_callback()), _waveform(refresh_callba
         refresh();
     });
     _window_changed = AppWindow().Changed([this](auto&&, auto&&) { update_visibility(); });
+    AppWindow().Closing([this](auto&&, const Microsoft::UI::Windowing::AppWindowClosingEventArgs& args) {
+        args.Cancel(confirm_discard() == false);
+    });
     Activated([this](auto&&, auto&&) { update_visibility(); });
     Closed([this](auto&&, auto&&) {
         _closed = true;
+        reset_editor();
         ++_file_request;
         _timer.Stop();
         _seek_timer.Stop();
@@ -155,6 +167,10 @@ MainWindow::MainWindow() : _player(refresh_callback()), _waveform(refresh_callba
 }
 
 void MainWindow::open_file(std::wstring path) {
+    if (confirm_discard() == false) {
+        return;
+    }
+    reset_editor();
     ++_file_request;
     FileActions().Flyout().Hide();
     _ui_error.clear();
@@ -257,7 +273,15 @@ void MainWindow::play_click(const IInspectable&, const RoutedEventArgs&) { toggl
 
 void MainWindow::toggle_playback() {
     _ui_error.clear();
-    _player.toggle();
+    if (_audition) {
+        stop_audition();
+        return;
+    }
+    if ((_history.empty() == false) && (_player.snapshot().state == sounddesk::PlaybackState::ended)) {
+        display_revision(0, true);
+    } else {
+        _player.toggle();
+    }
 }
 
 void MainWindow::loop_changed(const IInspectable&, const RoutedEventArgs&) {
@@ -296,6 +320,7 @@ void MainWindow::switch_plot(const IInspectable&, const RoutedEventArgs&) {
     using namespace std::chrono_literals;
     if (_plot_pointer.has_value()) {
         _plot_pointer.reset();
+        _selection_anchor.reset();
         _seek_pending = false;
         Plot().ReleasePointerCaptures();
     }
@@ -305,6 +330,7 @@ void MainWindow::switch_plot(const IInspectable&, const RoutedEventArgs&) {
     WaveformLayer().Visibility(_show_spectrum ? Visibility::Collapsed : Visibility::Visible);
     PlotUnits().Visibility(_show_spectrum ? Visibility::Visible : Visibility::Collapsed);
     PlotTitle().Text(_show_spectrum ? L"Spectrum" : L"Waveform");
+    update_editor();
     ViewButton().Content(box_value(_show_spectrum ? L"Show waveform" : L"Show spectrum"));
     Automation::AutomationProperties::SetName(Plot(), _show_spectrum
         ? L"Live frequency spectrum" : L"Waveform timeline. Select a position to seek.");
@@ -329,26 +355,52 @@ void MainWindow::plot_pressed(const IInspectable&, const Input::PointerRoutedEve
     }
     if (Plot().CapturePointer(args.Pointer())) {
         _seek_timer.Stop();
+        _seek_pending = false;
         _plot_pointer = args.Pointer().PointerId();
-        preview_seek(point.Position().X);
+        const bool shift = (args.KeyModifiers() & Windows::System::VirtualKeyModifiers::Shift) != Windows::System::VirtualKeyModifiers::None;
+        if (shift && (_editing == false) && EditButton().IsEnabled()) {
+            show_editor(true);
+        }
+        if (_editing && ((_job == nullptr) || _history.empty())) {
+            stop_audition();
+            const auto frame = _view.first + static_cast<uint64_t>(std::llround(plot_fraction(point.Position().X) * _view.size()));
+            const double tolerance = 7. * _view.size() / (Plot().ActualWidth() - plot_left - plot_right);
+            const double start_distance = std::abs(static_cast<double>(frame) - _selection.first);
+            const double end_distance = std::abs(static_cast<double>(frame) - _selection.end);
+            if ((_selection.size() > 0) && (start_distance <= tolerance) && (start_distance <= end_distance)) {
+                _selection_anchor = _selection.end;
+            } else if ((_selection.size() > 0) && (end_distance <= tolerance)) {
+                _selection_anchor = _selection.first;
+            } else {
+                _selection_anchor = frame;
+            }
+        }
+        move_plot_pointer(point.Position().X);
         args.Handled(true);
     }
 }
 
 void MainWindow::plot_moved(const IInspectable&, const Input::PointerRoutedEventArgs& args) {
     if (_plot_pointer == args.Pointer().PointerId()) {
-        preview_seek(args.GetCurrentPoint(Plot()).Position().X);
+        move_plot_pointer(args.GetCurrentPoint(Plot()).Position().X);
         args.Handled(true);
     }
 }
 
 void MainWindow::plot_released(const IInspectable&, const Input::PointerRoutedEventArgs& args) {
     if (_plot_pointer == args.Pointer().PointerId()) {
-        preview_seek(args.GetCurrentPoint(Plot()).Position().X);
+        const double x = args.GetCurrentPoint(Plot()).Position().X;
+        move_plot_pointer(x);
+        const bool selection = _selection_anchor && (_selection.size() > 0);
+        _selection_anchor.reset();
         _plot_pointer.reset();
         _seek_pending = false;
         Plot().ReleasePointerCapture(args.Pointer());
-        commit_seek(_seek_position);
+        if (selection == false) {
+            preview_seek(x);
+            commit_seek(_seek_position);
+            _seek_pending = false;
+        }
         refresh();
         args.Handled(true);
     }
@@ -357,6 +409,7 @@ void MainWindow::plot_released(const IInspectable&, const Input::PointerRoutedEv
 void MainWindow::plot_capture_lost(const IInspectable&, const Input::PointerRoutedEventArgs& args) {
     if (_plot_pointer == args.Pointer().PointerId()) {
         _plot_pointer.reset();
+        _selection_anchor.reset();
         _seek_pending = false;
         refresh();
     }
@@ -364,6 +417,15 @@ void MainWindow::plot_capture_lost(const IInspectable&, const Input::PointerRout
 
 void MainWindow::commit_seek(double position) {
     _ui_error.clear();
+    if (_audition) {
+        _audition = false;
+        display_revision(position, _resume);
+        return;
+    }
+    if (_history.empty() == false) {
+        display_revision(position, _player.snapshot().wants_playback);
+        return;
+    }
     const auto waveform = _waveform.snapshot();
     _player.seek(position, waveform ? waveform->seek_index : nullptr);
 }
@@ -371,7 +433,8 @@ void MainWindow::commit_seek(double position) {
 void MainWindow::preview_seek(double x) {
     const double width = Plot().ActualWidth() - plot_left - plot_right;
     if (width > 0) {
-        _seek_position = std::clamp((x - plot_left) / width, 0., 1.) * _duration;
+        _seek_position = _editing ? (_view.first + plot_fraction(x) * _view.size()) / sounddesk::output_rate
+                                  : plot_fraction(x) * _duration;
         _seek_pending = true;
         update_timeline(_seek_position);
     }
@@ -429,6 +492,10 @@ void MainWindow::update_visibility() {
 void MainWindow::refresh() {
     _visible = (IsWindowVisible(_hwnd) != FALSE) && (IsIconic(_hwnd) == FALSE);
     const auto status = _player.snapshot();
+    if (_audition && (status.state == sounddesk::PlaybackState::ended)) {
+        stop_audition();
+        return;
+    }
     const bool playing_on_screen = _visible && (status.state == sounddesk::PlaybackState::playing);
     _player.visualize(_show_spectrum && _visible);
     if (_timer.IsRunning() != playing_on_screen) {
@@ -441,7 +508,9 @@ void MainWindow::refresh() {
     const bool session_changed = _session != status.session_id;
     if (session_changed) {
         _session = status.session_id;
-        _waveform.recheck();
+        if (_history.empty() && (_editing == false)) {
+            _waveform.recheck();
+        }
         _levels.fill(0);
         if (_show_spectrum) {
             draw_spectrum();
@@ -449,7 +518,7 @@ void MainWindow::refresh() {
     }
     update_spectrum(playing_on_screen);
 
-    const auto waveform = _waveform.snapshot();
+    const auto waveform = _history.empty() ? _waveform.snapshot() : _history[_revision]->waveform();
     const double duration = (waveform != nullptr) && waveform->complete && (waveform->frames > 0)
         ? static_cast<double>(waveform->frames) / sounddesk::output_rate : status.media.duration;
     const bool mono = waveform != nullptr ? waveform->mono : status.media.channels == 1;
@@ -468,13 +537,19 @@ void MainWindow::refresh() {
     }
 
     const bool loaded = status.media.title.empty() == false;
+    EditButton().IsEnabled((_job == nullptr) && loaded && waveform && waveform->complete && (waveform->frames > 0));
+    update_editor();
     LoopButton().IsEnabled(loaded);
     if (FileActions().IsEnabled() != loaded) {
         FileActions().IsEnabled(loaded);
         TrackInfo().ContextFlyout(loaded ? FileActions().Flyout() : nullptr);
     }
     set_text(TrackTitle(), loaded ? std::wstring_view(status.media.title) : L"Open an audio file");
-    set_text(TrackDetails(), loaded ? media_details(status.media) : std::wstring(L"Drop an audio or video file here"));
+    auto details = loaded ? media_details(status.media) : std::wstring(L"Drop an audio or video file here");
+    if (_revision > 0) {
+        details += L"  ·  Edited";
+    }
+    set_text(TrackDetails(), details);
     const auto description = status.error.empty() == false ? std::wstring_view(status.error)
         : _ui_error.empty() == false ? std::wstring_view(_ui_error) : state_text(status.state);
     if (Status().Text() != description) {
@@ -552,6 +627,7 @@ void MainWindow::update_colors() {
 }
 
 void MainWindow::resize_plot(const IInspectable&, const SizeChangedEventArgs&) {
+    update_editor();
     draw_axes();
     if (_show_spectrum) {
         draw_spectrum();
@@ -612,14 +688,16 @@ void MainWindow::draw_axes() {
         }
         if (_duration > 0) {
             constexpr double label_width = 56;
-            const double raw_step = std::max(0.1, _duration / std::max(1., std::floor(width / 84)));
+            const double begin = _editing ? static_cast<double>(_view.first) / sounddesk::output_rate : 0.;
+            const double span = _editing ? static_cast<double>(_view.size()) / sounddesk::output_rate : _duration;
+            const double raw_step = std::max(0.001, span / std::max(1., std::floor(width / 84)));
             const double scale = std::pow(10., std::floor(std::log10(raw_step)));
             const double units = raw_step / scale;
             const double step = scale * (units <= 1 ? 1 : units <= 2 ? 2 : units <= 5 ? 5 : 10);
             const double label_y = plot_top + height + 6;
-            for (double time = 0; time < _duration; time += step) {
-                const double x = plot_left + width * time / _duration;
-                if ((time > 0) && (x + label_width > plot_left + width)) {
+            for (double time = begin; time < (begin + span); time += step) {
+                const double x = plot_left + width * (time - begin) / span;
+                if ((time > begin) && ((x + label_width) > (plot_left + width))) {
                     break;
                 }
                 grid_line(x, plot_top, x, plot_top + height);
@@ -627,7 +705,7 @@ void MainWindow::draw_axes() {
             }
             grid_line(plot_left + width, plot_top, plot_left + width, plot_top + height);
             if (width > label_width) {
-                axis_label(ruler_text(_duration, step), plot_left + width - label_width / 2, label_y,
+                axis_label(ruler_text(begin + span, step), plot_left + width - label_width / 2, label_y,
                     label_width, TextAlignment::Center);
             }
         }
@@ -670,12 +748,13 @@ void MainWindow::draw_spectrum() {
 }
 
 void MainWindow::draw_waveform() {
+    draw_selection();
     const double width = Plot().ActualWidth() - plot_left - plot_right;
     const double height = Plot().ActualHeight() - plot_top - plot_bottom;
     if ((width <= 0) || (height <= 0)) {
         return;
     }
-    const auto& data = _waveform_data;
+    const auto& data = _detail ? _detail : _waveform_data;
     const bool has_peaks = (data != nullptr) && (data->peaks.empty() == false) && (_duration > 0);
     const bool show_status = (has_peaks == false) && (_session != 0);
     WaveformStatus().Visibility(show_status ? Visibility::Visible : Visibility::Collapsed);
@@ -688,10 +767,13 @@ void MainWindow::draw_waveform() {
     PointCollection left;
     PointCollection right;
     if (has_peaks) {
-        const double timeline_frames = _duration * sounddesk::output_rate;
+        const double timeline_frames = _editing ? static_cast<double>(_view.size()) : _duration * sounddesk::output_rate;
         const double shown_frames = std::min(timeline_frames, static_cast<double>(data->frames));
         const double extent = width * shown_frames / timeline_frames;
-        const size_t peaks = std::min(data->peaks.size(), static_cast<size_t>(std::ceil(shown_frames / data->frames_per_peak)));
+        const uint64_t start = (_editing && (_detail == nullptr)) ? _view.first : 0;
+        const auto first_peak = start / data->frames_per_peak;
+        const auto last_peak = std::min(data->peaks.size(), static_cast<size_t>(std::ceil((start + shown_frames) / data->frames_per_peak)));
+        const size_t peaks = last_peak - first_peak;
         const size_t columns = std::min(peaks, static_cast<size_t>(std::clamp(std::ceil(extent), 1., 2048.)));
         const double amplitude = height * (_mono_waveform ? 0.46 : 0.23);
         std::vector<Point> left_bottom;
@@ -710,13 +792,14 @@ void MainWindow::draw_waveform() {
             }
         };
         for (size_t column = 0; column < columns; ++column) {
-            const size_t first = column * peaks / columns;
-            const size_t end = (column + 1) * peaks / columns;
+            const size_t first = first_peak + column * peaks / columns;
+            const size_t end = first_peak + (column + 1) * peaks / columns;
             auto peak = data->peaks[first];
             for (size_t i = first + 1; i < end; ++i) {
                 peak.merge(data->peaks[i]);
             }
-            append(peak, plot_left + width * (static_cast<double>(first) * data->frames_per_peak / timeline_frames));
+            const double offset = std::max(0., static_cast<double>(first) * data->frames_per_peak - start);
+            append(peak, plot_left + width * offset / timeline_frames);
             if (column + 1 == columns) {
                 append(peak, plot_left + extent);
             }
@@ -732,10 +815,74 @@ void MainWindow::draw_waveform() {
     WaveformRight().Points(right);
 }
 
+double MainWindow::plot_fraction(double x) {
+    const double width = Plot().ActualWidth() - plot_left - plot_right;
+    return std::clamp((x - plot_left) / std::max(1., width), 0., 1.);
+}
+
+void MainWindow::move_plot_pointer(double x) {
+    if (_selection_anchor) {
+        const auto frame = _view.first + static_cast<uint64_t>(std::llround(plot_fraction(x) * _view.size()));
+        _selection = {std::min(*_selection_anchor, frame), std::max(*_selection_anchor, frame)};
+        draw_selection();
+        update_editor();
+    } else {
+        preview_seek(x);
+    }
+}
+
+void MainWindow::draw_selection() {
+    const double width = Plot().ActualWidth() - plot_left - plot_right;
+    const double height = Plot().ActualHeight() - plot_top - plot_bottom;
+    const bool visible = _editing && (_selection.size() > 0) && (_view.size() > 0) && (width > 0) && (height > 0) &&
+        (_selection.first < _view.end) && (_selection.end > _view.first);
+    SelectionArea().Visibility(visible ? Visibility::Visible : Visibility::Collapsed);
+    RangeStart().Visibility((visible && (_selection.first >= _view.first)) ? Visibility::Visible : Visibility::Collapsed);
+    RangeEnd().Visibility((visible && (_selection.end <= _view.end)) ? Visibility::Visible : Visibility::Collapsed);
+    if (visible == false) {
+        return;
+    }
+    const double left = plot_left + width * (std::max(_view.first, _selection.first) - _view.first) / _view.size();
+    const double right = plot_left + width * (std::min(_view.end, _selection.end) - _view.first) / _view.size();
+    SelectionArea().Width(right - left);
+    Canvas::SetLeft(SelectionArea(), left);
+    Canvas::SetLeft(RangeStart(), left - 1.5);
+    Canvas::SetLeft(RangeEnd(), right - 1.5);
+    for (const auto& element : {SelectionArea(), RangeStart(), RangeEnd()}) {
+        element.Height(height);
+        Canvas::SetTop(element, plot_top);
+    }
+}
+
+void MainWindow::plot_wheel(const IInspectable&, const Input::PointerRoutedEventArgs& args) {
+    if (_editing && (_show_spectrum == false) && (_job == nullptr) && (_plot_pointer.has_value() == false)) {
+        const auto point = args.GetCurrentPoint(Plot());
+        zoom(point.Properties().MouseWheelDelta() > 0 ? 0.5 : 2., plot_fraction(point.Position().X));
+        args.Handled(true);
+    }
+}
+
+void MainWindow::zoom(double factor, double anchor) {
+    const auto frames = _waveform_data->frames;
+    const auto size = factor == 0 ? frames : std::clamp(static_cast<uint64_t>(_view.size() * factor),
+        std::min<uint64_t>(frames, sounddesk::output_rate / 100), frames);
+    const auto first = std::clamp(_view.first + anchor * (static_cast<double>(_view.size()) - size),
+        0., static_cast<double>(frames - size));
+    _view = {static_cast<uint64_t>(first), static_cast<uint64_t>(first) + size};
+    request_detail();
+    draw_axes();
+    draw_waveform();
+    update_playhead(_player.position());
+}
+
 void MainWindow::update_playhead(double position) {
     if (_duration > 0) {
         const double width = Plot().ActualWidth() - plot_left - plot_right;
-        PlayheadOffset().X(plot_left + width * std::clamp(position / _duration, 0., 1.));
+        const auto fraction = _editing ? (position * sounddesk::output_rate - _view.first) / _view.size() : position / _duration;
+        const bool visible = (width > 0) && (Plot().ActualHeight() > (plot_top + plot_bottom)) &&
+            (fraction >= 0) && (fraction <= 1);
+        Playhead().Visibility(visible ? Visibility::Visible : Visibility::Collapsed);
+        PlayheadOffset().X(plot_left + width * std::clamp(fraction, 0., 1.));
     }
 }
 

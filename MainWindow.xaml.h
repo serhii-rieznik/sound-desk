@@ -32,6 +32,11 @@ struct MainWindow : MainWindowT<MainWindow> {
     void plot_moved(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::Input::PointerRoutedEventArgs& args);
     void plot_released(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::Input::PointerRoutedEventArgs& args);
     void plot_capture_lost(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::Input::PointerRoutedEventArgs& args);
+    void plot_wheel(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::Input::PointerRoutedEventArgs& args);
+    void edit_click(const Windows::Foundation::IInspectable& sender, const Microsoft::UI::Xaml::RoutedEventArgs&);
+    void edit_shortcut(const Microsoft::UI::Xaml::Input::KeyboardAccelerator& accelerator,
+        const Microsoft::UI::Xaml::Input::KeyboardAcceleratorInvokedEventArgs& args);
+    void effect_changed(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs&);
 
 private:
     void choose_file();
@@ -49,6 +54,21 @@ private:
     void commit_seek(double position);
     void preview_seek(double x);
     void update_colors();
+    enum class Job { prepare, preview, apply, save };
+    bool confirm_discard();
+    void reset_editor();
+    void show_editor(bool visible);
+    void update_editor();
+    void stop_audition();
+    void display_revision(double position, bool playing);
+    void save_copy();
+    fire_and_forget run_job(Job job, std::wstring destination);
+    sounddesk::FrameRange scope() const;
+    double plot_fraction(double x);
+    void move_plot_pointer(double x);
+    void draw_selection();
+    void zoom(double factor, double anchor);
+    fire_and_forget request_detail();
 
     sounddesk::Player _player;
     sounddesk::WaveformLoader _waveform;
@@ -75,6 +95,20 @@ private:
     double _duration = 0;
     double _mute_restore = 80;
     std::wstring _ui_error;
+    std::vector<sounddesk::RevisionPtr> _history;
+    size_t _revision = 0;
+    std::weak_ptr<const sounddesk::Revision> _saved;
+    std::shared_ptr<std::atomic_bool> _job;
+    std::shared_ptr<std::atomic_bool> _zoom_request;
+    std::shared_ptr<const sounddesk::WaveformData> _detail;
+    sounddesk::FrameRange _view;
+    sounddesk::FrameRange _selection;
+    std::optional<uint64_t> _selection_anchor;
+    bool _editing = false;
+    bool _saving = false;
+    bool _audition = false;
+    bool _resume = false;
+    double _return_position = 0;
 };
 
 }

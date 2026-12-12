@@ -8,6 +8,12 @@
         DragOver="drag_over" Drop="drop_file">
         <Grid.KeyboardAccelerators>
             <KeyboardAccelerator Key="O" Modifiers="Control" Invoked="open_shortcut" />
+            <KeyboardAccelerator Key="E" Modifiers="Control" Invoked="edit_shortcut" />
+            <KeyboardAccelerator Key="A" Modifiers="Control" Invoked="edit_shortcut" />
+            <KeyboardAccelerator Key="Z" Modifiers="Control" Invoked="edit_shortcut" />
+            <KeyboardAccelerator Key="Y" Modifiers="Control" Invoked="edit_shortcut" />
+            <KeyboardAccelerator Key="S" Modifiers="Control" Invoked="edit_shortcut" />
+            <KeyboardAccelerator Key="Escape" Invoked="edit_shortcut" />
         </Grid.KeyboardAccelerators>
         <Grid.RowDefinitions>
             <RowDefinition Height="44" />
@@ -76,6 +82,7 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="34" />
                         <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="8">
                         <TextBlock x:Name="PlotTitle" Text="Waveform" FontWeight="SemiBold" FontSize="12"
@@ -83,10 +90,35 @@
                         <TextBlock x:Name="PlotUnits" Text="dBFS" Visibility="Collapsed" FontSize="10" VerticalAlignment="Center"
                             Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </StackPanel>
-                    <Button x:Name="ViewButton" Content="Show spectrum" Click="switch_plot" FontSize="12" Padding="9,3"
-                        HorizontalAlignment="Right" VerticalAlignment="Center" AutomationProperties.AutomationId="PlotViewSwitch" />
+                    <StackPanel HorizontalAlignment="Right" VerticalAlignment="Center" Orientation="Horizontal" Spacing="6">
+                        <StackPanel x:Name="RangeTools" Orientation="Horizontal" Visibility="Collapsed" Spacing="4">
+                            <Button x:Name="PlayRange" Click="edit_click" Padding="8,4" AutomationProperties.Name="Play selection"
+                                ToolTipService.ToolTip="Play selection • Use Loop to repeat" AutomationProperties.AutomationId="PlayRange">
+                                <FontIcon Glyph="&#xE768;" FontSize="12" />
+                            </Button>
+                            <Button x:Name="ClearRange" Click="edit_click" Padding="8,4" AutomationProperties.Name="Clear selection"
+                                ToolTipService.ToolTip="Clear selection (Esc)">
+                                <FontIcon Glyph="&#xE711;" FontSize="12" />
+                            </Button>
+                            <Button x:Name="ZoomOut" Click="edit_click" Padding="8,4" AutomationProperties.Name="Zoom out"
+                                ToolTipService.ToolTip="Zoom out">
+                                <FontIcon Glyph="&#xE71F;" FontSize="12" />
+                            </Button>
+                            <Button x:Name="ZoomIn" Click="edit_click" Padding="8,4" AutomationProperties.Name="Zoom in"
+                                ToolTipService.ToolTip="Zoom in">
+                                <FontIcon Glyph="&#xE8A3;" FontSize="12" />
+                            </Button>
+                            <Button x:Name="Fit" Click="edit_click" Padding="8,3" Content="Fit" FontSize="12"
+                                ToolTipService.ToolTip="Show the entire track" />
+                        </StackPanel>
+                        <Button x:Name="EditButton" Content="Edit" Click="edit_click" IsEnabled="False" FontSize="12" Padding="9,3"
+                            ToolTipService.ToolTip="Edit audio (Ctrl+E)" AutomationProperties.AutomationId="Edit" />
+                        <Button x:Name="ViewButton" Content="Show spectrum" Click="switch_plot" FontSize="12" Padding="9,3"
+                            AutomationProperties.AutomationId="PlotViewSwitch" />
+                    </StackPanel>
                     <Canvas x:Name="Plot" Grid.Row="1" SizeChanged="resize_plot" Background="Transparent"
                         PointerPressed="plot_pressed" PointerMoved="plot_moved" PointerReleased="plot_released"
+                        PointerWheelChanged="plot_wheel"
                         PointerCaptureLost="plot_capture_lost" PointerCanceled="plot_capture_lost"
                         AutomationProperties.Name="Waveform timeline. Select a position to seek."
                         AutomationProperties.AutomationId="AudioPlot">
@@ -103,6 +135,9 @@
                                 Stroke="{ThemeResource PlotLine}" StrokeThickness="1" StrokeLineJoin="Bevel" />
                             <TextBlock x:Name="WaveformStatus" Visibility="Collapsed" FontSize="12"
                                 Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <Border x:Name="SelectionArea" Visibility="Collapsed" Background="{ThemeResource PlotLine}" Opacity="0.22" />
+                            <Border x:Name="RangeStart" Width="3" Background="{ThemeResource PlotLine}" Visibility="Collapsed" />
+                            <Border x:Name="RangeEnd" Width="3" Background="{ThemeResource PlotLine}" Visibility="Collapsed" />
                             <Canvas x:Name="Playhead" Visibility="Collapsed">
                                 <Canvas.RenderTransform>
                                     <TranslateTransform x:Name="PlayheadOffset" />
@@ -112,6 +147,47 @@
                             </Canvas>
                         </Canvas>
                     </Canvas>
+                    <ScrollViewer Grid.Row="2" x:Name="EditBar" Visibility="Collapsed"
+                        HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                        <StackPanel Orientation="Horizontal" Spacing="7" Margin="0,6,0,2">
+                            <StackPanel x:Name="EditTools" Orientation="Horizontal" Spacing="7">
+                                <Button x:Name="Undo" Click="edit_click" Padding="8" ToolTipService.ToolTip="Undo (Ctrl+Z)"
+                                    AutomationProperties.Name="Undo" AutomationProperties.AutomationId="Undo">
+                                    <FontIcon Glyph="&#xE7A7;" FontSize="14" />
+                                </Button>
+                                <Button x:Name="Redo" Click="edit_click" Padding="8" ToolTipService.ToolTip="Redo (Ctrl+Y)"
+                                    AutomationProperties.Name="Redo" AutomationProperties.AutomationId="Redo">
+                                    <FontIcon Glyph="&#xE7A6;" FontSize="14" />
+                                </Button>
+                                <ComboBox x:Name="Effect" SelectedIndex="0" Width="129" SelectionChanged="effect_changed"
+                                    AutomationProperties.Name="Effect" AutomationProperties.AutomationId="Effect">
+                                    <ComboBoxItem Content="Normalize" />
+                                    <ComboBoxItem Content="Pitch shift" />
+                                </ComboBox>
+                                <StackPanel x:Name="LevelTools" Orientation="Horizontal" Spacing="5">
+                                    <NumberBox x:Name="Peak" Width="102" Value="-1" Minimum="-60" Maximum="0" SmallChange="0.5"
+                                        SpinButtonPlacementMode="Compact" AutomationProperties.Name="Target peak in dBFS" />
+                                    <TextBlock Text="dBFS" VerticalAlignment="Center" FontSize="12" />
+                                </StackPanel>
+                                <StackPanel x:Name="PitchTools" Orientation="Horizontal" Spacing="5" Visibility="Collapsed">
+                                    <NumberBox x:Name="Semitones" Width="83" Minimum="-12" Maximum="12" Value="0"
+                                        SpinButtonPlacementMode="Compact" AutomationProperties.Name="Semitones" />
+                                    <TextBlock Text="st" VerticalAlignment="Center" FontSize="12" ToolTipService.ToolTip="Semitones" />
+                                    <NumberBox x:Name="Cents" Width="83" Minimum="-99" Maximum="99" Value="0"
+                                        SpinButtonPlacementMode="Compact" AutomationProperties.Name="Cents" />
+                                    <TextBlock Text="cents" VerticalAlignment="Center" FontSize="12" />
+                                </StackPanel>
+                            </StackPanel>
+                            <Button x:Name="Preview" Content="Preview" Click="edit_click" AutomationProperties.AutomationId="Preview"
+                                ToolTipService.ToolTip="Preview up to 8 seconds from the start of the range" />
+                            <Button x:Name="ApplyEdit" Content="Apply" Click="edit_click" Style="{StaticResource AccentButtonStyle}"
+                                AutomationProperties.AutomationId="ApplyEdit" />
+                            <Button x:Name="SaveCopy" Content="Save a copy" Click="edit_click" AutomationProperties.AutomationId="SaveCopy"
+                                ToolTipService.ToolTip="Save the entire track as 48 kHz stereo float WAV (Ctrl+S)" />
+                            <TextBlock x:Name="JobStatus" VerticalAlignment="Center" FontSize="12" AutomationProperties.LiveSetting="Polite" />
+                            <Button x:Name="CancelEdit" Content="Cancel" Click="edit_click" Visibility="Collapsed" />
+                        </StackPanel>
+                    </ScrollViewer>
                 </Grid>
             </Border>
             <Grid Grid.Row="2" RowSpacing="3">

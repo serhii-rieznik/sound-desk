@@ -423,6 +423,8 @@ Decoder::~Decoder() = default;
 
 const MediaInfo& Decoder::info() const { return _impl->info; }
 
+std::optional<MediaFileStamp> Decoder::file_stamp() const { return stamp_for_handle(_impl->file); }
+
 void Decoder::rewind() {
     // Reset codec priming and resampling exactly as on first open, keeping the original file across renames.
     auto next = std::make_unique<Impl>(_impl->canceled);

@@ -100,6 +100,7 @@ std::shared_ptr<const WaveformData> WaveformLoader::scan(const std::shared_ptr<R
             if (samples.empty()) {
                 if ((stamp != nullptr) && (request->canceled.load(std::memory_order_relaxed) == false)) {
                     data.seek_index = decoder.mp3_seek_index(*stamp);
+                    data.source = std::make_shared<MediaFileStamp>(*stamp);
                 }
                 data.complete = true;
                 break;
