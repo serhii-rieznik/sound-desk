@@ -54,6 +54,15 @@ void WaveformLoader::open(std::wstring path) {
     _requests.notify_one();
 }
 
+void WaveformLoader::recheck() {
+    // Seeking and replay reopen the same path. Revalidate it without interrupting a scan.
+    std::lock_guard lock(_mutex);
+    if (_snapshot != nullptr) {
+        _recheck = true;
+        _requests.notify_one();
+    }
+}
+
 std::shared_ptr<const WaveformData> WaveformLoader::snapshot() const {
     std::lock_guard lock(_mutex);
     return _snapshot;
@@ -63,6 +72,9 @@ void WaveformLoader::publish(const std::shared_ptr<Request>& request, std::share
     {
         std::lock_guard lock(_mutex);
         if ((_request != request) || request->canceled.load(std::memory_order_relaxed)) {
+            return;
+        }
+        if (_snapshot == snapshot) {
             return;
         }
         _snapshot = std::move(snapshot);
@@ -135,19 +147,23 @@ void WaveformLoader::run(std::stop_token stop) {
     std::optional<MediaFileStamp> cached_stamp;
     std::shared_ptr<const WaveformData> cached;
     std::unique_lock lock(_mutex);
-    while (_requests.wait(lock, stop, [&] { return _request != request; })) {
+    while (_requests.wait(lock, stop, [&] { return (_request != request) || _recheck; })) {
+        _recheck = false;
         request = _request;
         lock.unlock();
         const auto stamp = media_file_stamp(request->path);
         if (stamp && (stamp == cached_stamp)) {
             publish(request, cached);
-        } else if (auto result = scan(request, stamp ? &*stamp : nullptr)) {
-            // Only reuse a completed waveform when the file stayed unchanged during decoding.
-            if (result->complete && (result->frames > 0) && stamp && (media_file_stamp(request->path) == stamp)) {
-                cached_stamp = stamp;
-                cached = result;
+        } else {
+            publish(request, nullptr);
+            if (auto result = scan(request, stamp ? &*stamp : nullptr)) {
+                // Only reuse a completed waveform when the file stayed unchanged during decoding.
+                if (result->complete && (result->frames > 0) && stamp && (media_file_stamp(request->path) == stamp)) {
+                    cached_stamp = stamp;
+                    cached = result;
+                }
+                publish(request, std::move(result));
             }
-            publish(request, std::move(result));
         }
         lock.lock();
     }

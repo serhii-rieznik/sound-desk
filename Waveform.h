@@ -39,6 +39,7 @@ public:
     ~WaveformLoader();
 
     void open(std::wstring path);
+    void recheck();
     std::shared_ptr<const WaveformData> snapshot() const;
 
 private:
@@ -56,6 +57,7 @@ private:
     mutable std::mutex _mutex;
     std::condition_variable_any _requests;
     std::shared_ptr<Request> _request;
+    bool _recheck = false;
     std::shared_ptr<const WaveformData> _snapshot;
     const std::function<void()> _on_changed;
     std::jthread _worker;

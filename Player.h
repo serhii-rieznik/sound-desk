@@ -21,10 +21,12 @@ public:
 
     void open(std::wstring path);
     void toggle();
+    void loop(bool enabled);
     void seek(double seconds);
     void seek(double seconds, std::shared_ptr<const Mp3SeekIndex> index);
     void volume(float gain);
     void visualize(bool visible);
+    std::wstring file_path() const;
     PlaybackSnapshot snapshot() const;
     double position() const;
     bool spectrum(SpectrumFrame& frame) const;
@@ -41,6 +43,7 @@ private:
     std::shared_ptr<Session> _session;
     uint64_t _serial = 0;
     std::atomic<float> _gain{0.8f};
+    std::atomic_bool _loop{false};
     std::atomic_bool _visualize{true};
     const std::function<void()> _on_changed;
     std::jthread _worker;

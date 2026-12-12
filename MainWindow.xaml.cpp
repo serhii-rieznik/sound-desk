@@ -4,7 +4,7 @@
 
 #include <dwmapi.h>
 #include <microsoft.ui.xaml.window.h>
-#include <shobjidl.h>
+#include <shlobj.h>
 #include <winrt/Microsoft.UI.Input.h>
 #include <winrt/Windows.UI.Core.h>
 
@@ -13,6 +13,7 @@
 #include <cmath>
 #include <format>
 #include <memory>
+#include <type_traits>
 
 using namespace winrt;
 using namespace Microsoft::UI::Xaml;
@@ -119,7 +120,7 @@ MainWindow::MainWindow() : _player(refresh_callback()), _waveform(refresh_callba
         args.Handled(true);
         const auto status = args.KeyStatus();
         if ((status.WasKeyDown == false) && (status.IsKeyReleased == false)) {
-            _player.toggle();
+            toggle_playback();
         }
     };
     Root().PreviewKeyDown(handle_space);
@@ -155,6 +156,7 @@ MainWindow::MainWindow() : _player(refresh_callback()), _waveform(refresh_callba
 
 void MainWindow::open_file(std::wstring path) {
     ++_file_request;
+    FileActions().Flyout().Hide();
     _ui_error.clear();
     _seek_timer.Stop();
     _seek_pending = false;
@@ -198,12 +200,69 @@ void MainWindow::choose_file() {
 
 void MainWindow::open_click(const IInspectable&, const RoutedEventArgs&) { choose_file(); }
 
+fire_and_forget MainWindow::file_action(const IInspectable& sender, const RoutedEventArgs&) {
+    auto path = _player.file_path();
+    if (path.empty() || (FileActions().IsEnabled() == false)) {
+        co_return;
+    }
+    const bool choose_app = sender == OpenWith();
+    const auto request = _file_request;
+    const auto weak = get_weak();
+    const auto queue = DispatcherQueue();
+
+    // Resolving a cloud or network path can block even when the file is already playing.
+    co_await resume_background();
+    PIDLIST_ABSOLUTE item = nullptr;
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    HRESULT result = S_OK;
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        result = HRESULT_FROM_WIN32(GetLastError());
+    } else if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        result = HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+    } else if (choose_app == false) {
+        result = SHParseDisplayName(path.c_str(), nullptr, &item, 0, nullptr);
+    }
+
+    using ShellItem = std::unique_ptr<std::remove_pointer_t<PIDLIST_ABSOLUTE>, decltype(&ILFree)>;
+    queue.TryEnqueue([weak, request, path = std::move(path), item = ShellItem(item, ILFree), result]() mutable {
+        const auto window = weak.get();
+        if ((window == nullptr) || window->_closed || (window->_file_request != request)) {
+            return;
+        }
+        if (SUCCEEDED(result)) {
+            if (item != nullptr) {
+                result = SHOpenFolderAndSelectItems(item.get(), 0, nullptr, 0);
+            } else {
+                const OPENASINFO info{path.c_str(), nullptr, OAIF_EXEC};
+                result = SHOpenWithDialog(window->_hwnd, &info);
+            }
+            if (window->_closed || (window->_file_request != request)) {
+                return;
+            }
+        }
+        window->_ui_error.clear();
+        if (FAILED(result) && (result != HRESULT_FROM_WIN32(ERROR_CANCELLED)) && (result != E_ABORT)) {
+            window->_ui_error = hresult_error(result).message().c_str();
+        }
+        window->refresh();
+    });
+}
+
 void MainWindow::open_shortcut(const Input::KeyboardAccelerator&, const Input::KeyboardAcceleratorInvokedEventArgs& args) {
     args.Handled(true);
     choose_file();
 }
 
-void MainWindow::play_click(const IInspectable&, const RoutedEventArgs&) { _player.toggle(); }
+void MainWindow::play_click(const IInspectable&, const RoutedEventArgs&) { toggle_playback(); }
+
+void MainWindow::toggle_playback() {
+    _ui_error.clear();
+    _player.toggle();
+}
+
+void MainWindow::loop_changed(const IInspectable&, const RoutedEventArgs&) {
+    _player.loop(LoopButton().IsChecked().Value());
+}
 
 void MainWindow::mute_click(const IInspectable&, const RoutedEventArgs&) {
     const double current = VolumeSlider().Value();
@@ -304,6 +363,7 @@ void MainWindow::plot_capture_lost(const IInspectable&, const Input::PointerRout
 }
 
 void MainWindow::commit_seek(double position) {
+    _ui_error.clear();
     const auto waveform = _waveform.snapshot();
     _player.seek(position, waveform ? waveform->seek_index : nullptr);
 }
@@ -381,6 +441,7 @@ void MainWindow::refresh() {
     const bool session_changed = _session != status.session_id;
     if (session_changed) {
         _session = status.session_id;
+        _waveform.recheck();
         _levels.fill(0);
         if (_show_spectrum) {
             draw_spectrum();
@@ -407,10 +468,15 @@ void MainWindow::refresh() {
     }
 
     const bool loaded = status.media.title.empty() == false;
+    LoopButton().IsEnabled(loaded);
+    if (FileActions().IsEnabled() != loaded) {
+        FileActions().IsEnabled(loaded);
+        TrackInfo().ContextFlyout(loaded ? FileActions().Flyout() : nullptr);
+    }
     set_text(TrackTitle(), loaded ? std::wstring_view(status.media.title) : L"Open an audio file");
     set_text(TrackDetails(), loaded ? media_details(status.media) : std::wstring(L"Drop an audio or video file here"));
-    const auto description = _ui_error.empty() == false ? std::wstring_view(_ui_error)
-        : status.error.empty() == false ? std::wstring_view(status.error) : state_text(status.state);
+    const auto description = status.error.empty() == false ? std::wstring_view(status.error)
+        : _ui_error.empty() == false ? std::wstring_view(_ui_error) : state_text(status.state);
     if (Status().Text() != description) {
         set_text(Status(), description);
         ToolTipService::SetToolTip(Status(), box_value(hstring(description)));

@@ -104,7 +104,27 @@ fs::path prepare_player() {
         return player;
     }
 
-    // Publish only a complete extraction. Another launcher may publish the same version first.
+    // Serialize extraction and repair so simultaneous launches never move a newly repaired cache.
+    const std::wstring name = std::wstring(L"Local\\SoundDesk-") + payload_id;
+    const HANDLE mutex = CreateMutexW(nullptr, FALSE, name.c_str());
+    if (mutex == nullptr) {
+        throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), "Could not lock the app cache");
+    }
+    struct ExtractionLock {
+        HANDLE mutex;
+        ~ExtractionLock() { ReleaseMutex(mutex); CloseHandle(mutex); }
+    };
+    const DWORD wait = WaitForSingleObject(mutex, INFINITE);
+    if ((wait != WAIT_OBJECT_0) && (wait != WAIT_ABANDONED)) {
+        const DWORD error = GetLastError();
+        CloseHandle(mutex);
+        throw std::system_error(static_cast<int>(error), std::system_category(), "Could not wait for app extraction");
+    }
+    const ExtractionLock lock{mutex};
+    if (fs::is_regular_file(player)) {
+        return player;
+    }
+
     fs::create_directories(cache);
     GUID id{};
     wchar_t folder_name[39]{};
@@ -119,6 +139,9 @@ fs::path prepare_player() {
     unpack(staging.path);
     if (fs::is_regular_file(staging.path / player.filename()) == false) {
         throw std::runtime_error("The Sound Desk download is missing the player.");
+    }
+    if (fs::is_directory(installed)) {
+        fs::rename(installed, cache / (std::wstring(folder_name) + L".incomplete"));
     }
     if (MoveFileExW(staging.path.c_str(), installed.c_str(), MOVEFILE_WRITE_THROUGH) == FALSE) {
         const DWORD error = GetLastError();

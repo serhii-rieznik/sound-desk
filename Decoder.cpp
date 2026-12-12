@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 extern "C" {
@@ -212,6 +213,11 @@ struct Decoder::Impl {
         if (GetFileType(file) != FILE_TYPE_DISK) {
             throw std::runtime_error("Select a media file on disk");
         }
+        filename = std::filesystem::path(path).filename();
+        initialize(position, seek_index);
+    }
+
+    void initialize(double position, const Mp3SeekIndex* seek_index) {
         read_complete = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (read_complete == nullptr) {
             throw std::system_error(GetLastError(), std::system_category(), "Could not create the file read event");
@@ -235,8 +241,8 @@ struct Decoder::Impl {
         format->flags |= AVFMT_FLAG_CUSTOM_IO;
         format->io_open = reject_nested_input;
         format->interrupt_callback = {interrupt, this};
-        const auto filename = std::filesystem::path(path).filename().u8string();
-        check(avformat_open_input(&format, reinterpret_cast<const char*>(filename.c_str()), nullptr, nullptr),
+        const auto name = filename.u8string();
+        check(avformat_open_input(&format, reinterpret_cast<const char*>(name.c_str()), nullptr, nullptr),
             "Could not identify the audio file");
         check(avformat_find_stream_info(format, nullptr), "Could not read the file's streams");
 
@@ -261,7 +267,7 @@ struct Decoder::Impl {
             info.title = wide(title->value);
         }
         if (info.title.empty()) {
-            info.title = std::filesystem::path(path).filename().wstring();
+            info.title = filename.wstring();
         }
         info.codec = wide(avcodec_get_name(codec->codec_id));
         info.sampling_rate = codec->sample_rate;
@@ -274,8 +280,10 @@ struct Decoder::Impl {
 
         if (position > 0) {
             stream_start = stream->start_time == AV_NOPTS_VALUE ? 0 : stream->start_time;
-            // MP3 frames can depend on the bit reservoir in preceding frames.
-            const double preroll = codec->codec_id == AV_CODEC_ID_MP3 ? 0.25 : 0.;
+            // Rebuild the MP3 bit reservoir and the overlap/filter history used by AAC and Layer II.
+            const auto id = codec->codec_id;
+            const double preroll = ((id == AV_CODEC_ID_MP3) || (id == AV_CODEC_ID_MP2) || (id == AV_CODEC_ID_AAC))
+                ? 0.25 : 0.;
             if (position > preroll) {
                 const auto time = static_cast<int64_t>((position - preroll) / av_q2d(stream->time_base));
                 if (seek_index != nullptr) {
@@ -381,6 +389,7 @@ struct Decoder::Impl {
     }
 
     const std::atomic_bool& canceled;
+    std::filesystem::path filename;
     HANDLE file = INVALID_HANDLE_VALUE;
     HANDLE read_complete = nullptr;
     int64_t file_position = 0;
@@ -413,6 +422,16 @@ Decoder::Decoder(const std::wstring& path, const std::atomic_bool& canceled, dou
 Decoder::~Decoder() = default;
 
 const MediaInfo& Decoder::info() const { return _impl->info; }
+
+void Decoder::rewind() {
+    // Reset codec priming and resampling exactly as on first open, keeping the original file across renames.
+    auto next = std::make_unique<Impl>(_impl->canceled);
+    next->file = std::exchange(_impl->file, INVALID_HANDLE_VALUE);
+    next->filename = std::move(_impl->filename);
+    _impl = std::move(next);
+    _impl->initialize(0, nullptr);
+}
+
 std::span<const StereoFrame> Decoder::read() { return _impl->read(); }
 std::shared_ptr<const Mp3SeekIndex> Decoder::mp3_seek_index(const MediaFileStamp& file) const {
     return _impl->mp3_seek_index(file);

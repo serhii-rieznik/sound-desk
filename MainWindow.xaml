@@ -31,21 +31,44 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <StackPanel Spacing="4" VerticalAlignment="Center">
+                <StackPanel x:Name="TrackInfo" Spacing="4" VerticalAlignment="Center" Background="Transparent">
                     <TextBlock x:Name="TrackTitle" Text="Open an audio file" FontSize="26" FontWeight="SemiBold"
                         TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="TrackTitle" />
                     <TextBlock x:Name="TrackDetails" Text="Drop an audio or video file here" FontSize="12"
                         Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"
                         AutomationProperties.AutomationId="TrackDetails" />
                 </StackPanel>
-                <Button Grid.Column="1" Click="open_click" Style="{StaticResource AccentButtonStyle}"
-                    Padding="14,8" VerticalAlignment="Center" ToolTipService.ToolTip="Open file (Ctrl+O)"
-                    AutomationProperties.Name="Open file" AutomationProperties.AutomationId="OpenFile">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <FontIcon Glyph="&#xE838;" FontSize="14" />
-                        <TextBlock Text="Open file" />
-                    </StackPanel>
-                </Button>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Button x:Name="FileActions" IsEnabled="False" Width="38" Height="38"
+                        ToolTipService.ToolTip="File actions" AutomationProperties.Name="File actions"
+                        AutomationProperties.AutomationId="FileActions">
+                        <FontIcon Glyph="&#xE712;" FontSize="16" />
+                        <Button.Flyout>
+                            <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                <MenuFlyoutItem Text="Show in File Explorer" Click="file_action"
+                                    AutomationProperties.AutomationId="ShowInExplorer">
+                                    <MenuFlyoutItem.Icon>
+                                        <SymbolIcon Symbol="Folder" />
+                                    </MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutItem x:Name="OpenWith" Text="Open with…" Click="file_action"
+                                    AutomationProperties.AutomationId="OpenWith">
+                                    <MenuFlyoutItem.Icon>
+                                        <SymbolIcon Symbol="OpenWith" />
+                                    </MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                            </MenuFlyout>
+                        </Button.Flyout>
+                    </Button>
+                    <Button Click="open_click" Style="{StaticResource AccentButtonStyle}" Padding="14,8"
+                        ToolTipService.ToolTip="Open file (Ctrl+O)" AutomationProperties.Name="Open file"
+                        AutomationProperties.AutomationId="OpenFile">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon Glyph="&#xE838;" FontSize="14" />
+                            <TextBlock Text="Open file" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
             </Grid>
             <Border Grid.Row="1" CornerRadius="14" BorderThickness="1" BorderBrush="{ThemeResource PlotGrid}"
                 Background="{ThemeResource PlotBackground}">
@@ -111,16 +134,27 @@
                         VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </Grid>
                 <Grid Grid.Row="1">
-                    <TextBlock x:Name="Status" Text="" VerticalAlignment="Center" FontSize="12" Margin="0,0,190,0"
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="Status" Text="" VerticalAlignment="Center" FontSize="12" Margin="0,0,12,0"
                         Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"
                         AutomationProperties.AutomationId="PlayerStatus" AutomationProperties.LiveSetting="Polite" />
-                    <Button x:Name="PlayButton" IsEnabled="False" Click="play_click" Width="44" Height="40"
+                    <Button x:Name="PlayButton" Grid.Column="1" IsEnabled="False" Click="play_click" Width="44" Height="40"
                         HorizontalAlignment="Center" CornerRadius="12" Style="{StaticResource AccentButtonStyle}"
                         AutomationProperties.Name="Play" AutomationProperties.AutomationId="Play"
                         AutomationProperties.AcceleratorKey="Space" ToolTipService.ToolTip="Play or pause (Space)">
                         <FontIcon x:Name="PlayGlyph" Glyph="&#xE768;" FontSize="17" />
                     </Button>
-                    <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <ToggleButton x:Name="LoopButton" IsEnabled="False" Padding="7"
+                            Checked="loop_changed" Unchecked="loop_changed"
+                            AutomationProperties.Name="Loop file" AutomationProperties.AutomationId="Loop"
+                            ToolTipService.ToolTip="Loop file">
+                            <SymbolIcon Symbol="RepeatOne" />
+                        </ToggleButton>
                         <Button x:Name="MuteButton" Click="mute_click" Padding="7"
                             AutomationProperties.Name="Mute" ToolTipService.ToolTip="Mute or unmute">
                             <FontIcon x:Name="VolumeGlyph" Glyph="&#xE767;" FontSize="14" />

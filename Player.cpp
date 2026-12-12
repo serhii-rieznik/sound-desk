@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <system_error>
@@ -41,6 +43,8 @@ private:
 
 class PcmRing {
 public:
+    static constexpr size_t capacity = 32768;
+
     uint64_t written() const { return _written.load(std::memory_order_acquire); }
 
     size_t append(std::span<const StereoFrame> samples) {
@@ -62,13 +66,22 @@ public:
         std::copy_n(_samples.data(), samples.size() - first, samples.data() + first);
     }
 
+    // A whole short clip is still in the ring at EOF. Tile it into free space without reopening the file.
+    void repeat(size_t frames) {
+        const auto cursor = _written.load(std::memory_order_relaxed);
+        const auto end = _retained.load(std::memory_order_acquire) + capacity;
+        for (auto i = cursor; i < end; ++i) {
+            _samples[i % capacity] = _samples[(i - frames) % capacity];
+        }
+        _written.store(end, std::memory_order_release);
+    }
+
     bool retain_history(uint64_t cursor) {
         const auto retained = cursor > fft_size ? cursor - fft_size : 0;
         return _retained.exchange(retained, std::memory_order_release) != retained;
     }
 
 private:
-    static constexpr size_t capacity = 32768;
     std::array<StereoFrame, capacity> _samples;
     std::atomic<uint64_t> _written{0};
     std::atomic<uint64_t> _retained{0};
@@ -126,10 +139,10 @@ bool needs_new_output(HRESULT result) {
 
 struct Player::Session {
     Session(uint64_t id, std::wstring path, double origin, bool playing, MediaInfo info,
-        const std::atomic<float>& gain, const std::atomic_bool& visualize, const std::function<void()>& on_changed,
-        std::shared_ptr<const Mp3SeekIndex> seek_index)
+        const std::atomic<float>& gain, const std::atomic_bool& visualize, const std::atomic_bool& loop,
+        const std::function<void()>& on_changed, std::shared_ptr<const Mp3SeekIndex> seek_index)
         : id(id), path(std::move(path)), origin(origin), playing(playing), gain(gain), visualization(visualize),
-          on_changed(on_changed), seek_index(std::move(seek_index)), info(std::move(info)) {}
+          loop(loop), on_changed(on_changed), seek_index(std::move(seek_index)), info(std::move(info)), playhead(origin) {}
 
     void cancel() {
         canceled.store(true, std::memory_order_relaxed);
@@ -153,7 +166,8 @@ struct Player::Session {
     }
 
     void update_position(uint64_t position, bool wants_playback) {
-        played.store(position, std::memory_order_relaxed);
+        played = position;
+        playhead.store(pass_origin + static_cast<double>(position - pass_start) / output_rate, std::memory_order_relaxed);
         if (ring.retain_history(position)) {
             available.signal();
         }
@@ -165,7 +179,7 @@ struct Player::Session {
         // A paused seek has no played history yet. Inspect the samples queued at the new playhead.
         const uint64_t window_end = ((position == 0) && (wants_playback == false))
             ? std::min<uint64_t>(ring.written(), fft_size) : position;
-        if ((window_end == 0) || ((position == 0) && (window_end < fft_size) && (eof.load(std::memory_order_acquire) == false))) {
+        if ((window_end == 0) || ((position == 0) && (window_end < fft_size) && (boundary.load() == no_boundary))) {
             return;
         }
         std::unique_lock lock(analysis_mutex, std::try_to_lock);
@@ -202,7 +216,7 @@ struct Player::Session {
         ComPtr<IAudioRenderClient> output;
         check(client->GetService(IID_PPV_ARGS(output.GetAddressOf())), L"Could not access the audio render buffer");
 
-        uint64_t submitted = played.load(std::memory_order_relaxed);
+        uint64_t submitted = played;
         bool running = false;
         bool starved = false;
         const HANDLE events[]{stop.get(), output_changed.get(), buffer_ready.get(), changed.get(), data_ready.get()};
@@ -214,17 +228,34 @@ struct Player::Session {
             }
             UINT32 padding = 0;
             check(client->GetCurrentPadding(&padding), L"Could not read the audio position");
-            const auto heard = std::max(played.load(std::memory_order_relaxed), submitted - padding);
-            update_position(heard, wants_playback);
-
-            const bool done = eof.load(std::memory_order_acquire) && (ring.written() == heard);
-            if (done) {
-                playing.store(false, std::memory_order_relaxed);
-                set_state(PlaybackState::ended);
-                return;
+            const auto heard = std::max(played, submitted - padding);
+            const auto written = ring.written();
+            const auto end = boundary.load(std::memory_order_acquire);
+            const bool repeat = loop.load(std::memory_order_relaxed);
+            if (heard >= end) {
+                if ((repeat == false) || (wants_playback == false) || empty_pass) {
+                    update_position(end, false);
+                    playing.store(false, std::memory_order_relaxed);
+                    set_state(PlaybackState::ended);
+                    cancel();
+                    return;
+                }
+                // Keep the output clock and spectrum continuous. Only the displayed file position wraps.
+                pass_origin = 0;
+                if (short_clip_frames != 0) {
+                    pass_start = heard - (heard - end) % short_clip_frames;
+                    boundary.store(pass_start + short_clip_frames, std::memory_order_release);
+                } else {
+                    pass_start = end;
+                    boundary.store(no_boundary, std::memory_order_release);
+                    available.signal();
+                }
             }
+            update_position(heard, wants_playback);
             if (wants_playback) {
-                const auto count = static_cast<UINT32>(std::min<uint64_t>(capacity - padding, ring.written() - submitted));
+                const auto limit = repeat ? written : std::min(written, end);
+                const auto ready = limit > submitted ? limit - submitted : 0;
+                const auto count = static_cast<UINT32>(std::min<uint64_t>(capacity - padding, ready));
                 if (count > 0) {
                     BYTE* buffer = nullptr;
                     check(output->GetBuffer(count, &buffer), L"Could not acquire the audio render buffer");
@@ -322,38 +353,83 @@ struct Player::Session {
         }
     }
 
+    bool wait_for_space() const {
+        const HANDLE events[]{stop.get(), available.get()};
+        return WaitForMultipleObjects(static_cast<DWORD>(std::size(events)), events, FALSE, INFINITE) == (WAIT_OBJECT_0 + 1);
+    }
+
+    bool buffer_pass(Decoder& decoder) {
+        while (canceled.load(std::memory_order_relaxed) == false) {
+            auto samples = decoder.read();
+            if (samples.empty()) {
+                return canceled.load(std::memory_order_relaxed) == false;
+            }
+            while (samples.empty() == false) {
+                const size_t written = ring.append(samples);
+                if (written == 0) {
+                    if (wait_for_space() == false) {
+                        return false;
+                    }
+                    continue;
+                }
+                data_ready.signal();
+                samples = samples.subspan(written);
+            }
+        }
+        return false;
+    }
+
     void play() {
         std::jthread renderer;
         try {
-            Decoder decoder(path, canceled, origin, seek_index.get());
+            std::optional<Decoder> decoder(std::in_place, path, canceled, origin, seek_index.get());
             if (canceled.load(std::memory_order_relaxed)) {
                 return;
             }
             {
                 std::lock_guard lock(details);
-                info = decoder.info();
+                info = decoder->info();
             }
             if (on_changed) {
                 on_changed();
             }
             renderer = std::jthread([this] { render(); });
-            const HANDLE events[]{stop.get(), available.get()};
-            while (canceled.load(std::memory_order_relaxed) == false) {
-                auto samples = decoder.read();
-                if (samples.empty()) {
-                    eof.store(true, std::memory_order_release);
-                    data_ready.signal();
-                    return;
-                }
-                while ((samples.empty() == false) && (canceled.load(std::memory_order_relaxed) == false)) {
-                    const size_t written = ring.append(samples);
-                    if (written == 0) {
-                        WaitForMultipleObjects(static_cast<DWORD>(std::size(events)), events, FALSE, INFINITE);
-                    } else {
-                        data_ready.signal();
-                        samples = samples.subspan(written);
+            uint64_t start = 0;
+            bool full_pass = origin == 0;
+            while (buffer_pass(*decoder)) {
+                const auto end = ring.written();
+                const auto frames = end - start;
+                // A seek near EOF can leave two boundaries in one buffer. Publish them in order.
+                while (boundary.load(std::memory_order_acquire) != no_boundary) {
+                    if (wait_for_space() == false) {
+                        return;
                     }
                 }
+                empty_pass = full_pass && (frames == 0);
+                short_clip_frames = (full_pass && (frames <= PcmRing::capacity)) ? frames : 0;
+                boundary.store(end, std::memory_order_release);
+                data_ready.signal();
+                if (empty_pass) {
+                    return;
+                }
+                if (short_clip_frames != 0) {
+                    decoder.reset();
+                }
+                while (loop.load(std::memory_order_relaxed) == false) {
+                    if (wait_for_space() == false) {
+                        return;
+                    }
+                }
+                if (short_clip_frames != 0) {
+                    do {
+                        ring.repeat(short_clip_frames);
+                        data_ready.signal();
+                    } while (wait_for_space());
+                    return;
+                }
+                start = end;
+                full_pass = true;
+                decoder->rewind();
             }
         } catch (const std::exception& failure) {
             if (canceled.load(std::memory_order_relaxed) == false) {
@@ -363,17 +439,13 @@ struct Player::Session {
     }
 
     PlaybackSnapshot snapshot() const {
-        const auto cursor = played.load(std::memory_order_relaxed);
         std::lock_guard lock(details);
         const auto current_state = error.empty() ? state.load(std::memory_order_acquire) : PlaybackState::error;
-        return {id, info, current_state, error,
-            origin + static_cast<double>(cursor) / output_rate, playing.load(std::memory_order_relaxed),
+        return {id, info, current_state, error, position(), playing.load(std::memory_order_relaxed),
             underruns.load(std::memory_order_relaxed)};
     }
 
-    double position() const {
-        return origin + static_cast<double>(played.load(std::memory_order_relaxed)) / output_rate;
-    }
+    double position() const { return playhead.load(std::memory_order_relaxed); }
 
     const uint64_t id;
     const std::wstring path;
@@ -381,16 +453,23 @@ struct Player::Session {
     std::atomic_bool playing;
     const std::atomic<float>& gain;
     const std::atomic_bool& visualization;
+    const std::atomic_bool& loop;
     const std::function<void()>& on_changed;
     const std::shared_ptr<const Mp3SeekIndex> seek_index;
     mutable std::mutex details;
     MediaInfo info;
     std::wstring error;
     std::atomic<PlaybackState> state{PlaybackState::opening};
-    std::atomic<uint64_t> played{0};
+    uint64_t played = 0;
+    std::atomic<double> playhead;
+    uint64_t pass_start = 0;
+    double pass_origin = origin;
+    static constexpr uint64_t no_boundary = std::numeric_limits<uint64_t>::max();
+    std::atomic<uint64_t> boundary{no_boundary};
+    uint64_t short_clip_frames = 0;
+    bool empty_pass = false;
     std::atomic<uint64_t> underruns{0};
     std::atomic_bool canceled{false};
-    std::atomic_bool eof{false};
     Event stop{true};
     Event available{false};
     Event changed{false};
@@ -422,7 +501,7 @@ void Player::replace(std::wstring path, double position, bool playing, MediaInfo
     {
         std::lock_guard lock(_mutex);
         auto next = std::make_shared<Session>(++_serial, std::move(path), position, playing, std::move(info),
-            _gain, _visualize, _on_changed, std::move(index));
+            _gain, _visualize, _loop, _on_changed, std::move(index));
         if (_session != nullptr) {
             _session->cancel();
             CancelSynchronousIo(_worker.native_handle());
@@ -444,7 +523,7 @@ void Player::toggle() {
     if (session == nullptr) {
         return;
     }
-    const auto state = session->state.load(std::memory_order_acquire);
+    const auto state = session->snapshot().state;
     if ((state == PlaybackState::ended) || (state == PlaybackState::error)) {
         open(session->path);
         return;
@@ -458,6 +537,14 @@ void Player::toggle() {
 
 void Player::seek(double seconds) {
     seek(seconds, {});
+}
+
+void Player::loop(bool enabled) {
+    _loop.store(enabled, std::memory_order_relaxed);
+    if (const auto session = current()) {
+        session->available.signal();
+        session->changed.signal();
+    }
 }
 
 void Player::seek(double seconds, std::shared_ptr<const Mp3SeekIndex> index) {
@@ -481,6 +568,11 @@ void Player::visualize(bool visible) {
             session->changed.signal();
         }
     }
+}
+
+std::wstring Player::file_path() const {
+    const auto session = current();
+    return session != nullptr ? session->path : std::wstring{};
 }
 
 PlaybackSnapshot Player::snapshot() const {

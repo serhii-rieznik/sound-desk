@@ -14,9 +14,11 @@ struct MainWindow : MainWindowT<MainWindow> {
     void open_file(std::wstring path);
 
     void open_click(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::RoutedEventArgs&);
+    fire_and_forget file_action(const Windows::Foundation::IInspectable& sender, const Microsoft::UI::Xaml::RoutedEventArgs&);
     void open_shortcut(const Microsoft::UI::Xaml::Input::KeyboardAccelerator&,
         const Microsoft::UI::Xaml::Input::KeyboardAcceleratorInvokedEventArgs& args);
     void play_click(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::RoutedEventArgs&);
+    void loop_changed(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::RoutedEventArgs&);
     void mute_click(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::RoutedEventArgs&);
     void volume_changed(const Windows::Foundation::IInspectable&,
         const Microsoft::UI::Xaml::Controls::Primitives::RangeBaseValueChangedEventArgs& args);
@@ -33,6 +35,7 @@ struct MainWindow : MainWindowT<MainWindow> {
 
 private:
     void choose_file();
+    void toggle_playback();
     std::function<void()> refresh_callback();
     void update_visibility();
     void refresh();
