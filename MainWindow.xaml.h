@@ -9,9 +9,25 @@
 
 namespace winrt::SoundDesk::implementation {
 
+// Audio and file activations can arrive before WinUI has a dispatcher.
+struct Startup {
+    void open(std::wstring path);
+    void redirect(std::wstring path);
+    void notify();
+
+    std::mutex mutex;
+    std::wstring pending;
+    std::function<void(std::wstring)> activate;
+    std::function<void()> changed;
+    std::wstring error;
+    sounddesk::Player player{[this] { notify(); }};
+    sounddesk::WaveformLoader waveform{[this] { notify(); }};
+};
+
 struct MainWindow : MainWindowT<MainWindow> {
     MainWindow();
-    explicit MainWindow(std::wstring initial_file);
+    explicit MainWindow(std::shared_ptr<Startup> startup);
+    void attach(const Microsoft::UI::Xaml::Window& window);
 
     void open_click(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::RoutedEventArgs&);
     fire_and_forget file_action(const Windows::Foundation::IInspectable& sender, const Microsoft::UI::Xaml::RoutedEventArgs&);
@@ -39,7 +55,6 @@ struct MainWindow : MainWindowT<MainWindow> {
     void effect_changed(const Windows::Foundation::IInspectable&, const Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs&);
 
 private:
-    void start_file(std::wstring path);
     void open_file(std::wstring path);
     void choose_file();
     void toggle_playback();
@@ -56,6 +71,7 @@ private:
     void commit_seek(double position);
     void preview_seek(double x);
     void update_colors();
+    void update_icons();
     enum class Job { prepare, preview, apply, save };
     bool confirm_discard();
     void reset_editor();
@@ -74,8 +90,9 @@ private:
     void zoom(double factor, double anchor);
     fire_and_forget request_detail();
 
-    sounddesk::Player _player;
-    sounddesk::WaveformLoader _waveform;
+    std::shared_ptr<Startup> _startup;
+    sounddesk::Player& _player;
+    sounddesk::WaveformLoader& _waveform;
     std::shared_ptr<const sounddesk::WaveformData> _waveform_data;
     sounddesk::SpectrumAnalyzer _analyzer;
     sounddesk::SpectrumFrame _frame;
@@ -83,8 +100,13 @@ private:
     Microsoft::UI::Dispatching::DispatcherQueueTimer _timer{nullptr};
     Microsoft::UI::Dispatching::DispatcherQueueTimer _seek_timer{nullptr};
     Microsoft::UI::Xaml::XamlRoot::Changed_revoker _waveform_scale_changed;
+    Microsoft::UI::Windowing::AppWindow _app_window{nullptr};
     winrt::event_token _window_changed{};
     HWND _hwnd = nullptr;
+    using Icon = std::unique_ptr<std::remove_pointer_t<HICON>, decltype(&DestroyIcon)>;
+    Icon _small_icon{nullptr, DestroyIcon};
+    Icon _large_icon{nullptr, DestroyIcon};
+    UINT _icon_dpi = 0;
     uint64_t _session = 0;
     uint64_t _file_request = 0;
     int64_t _elapsed_second = 0;
@@ -98,7 +120,7 @@ private:
     double _seek_position = 0;
     double _duration = 0;
     double _mute_restore = 80;
-    std::wstring _ui_error;
+    std::wstring& _ui_error;
     std::vector<sounddesk::RevisionPtr> _history;
     size_t _revision = 0;
     std::weak_ptr<const sounddesk::Revision> _saved;

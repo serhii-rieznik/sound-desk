@@ -58,6 +58,17 @@ void MainWindow::show_editor(bool visible) {
     if (visible && _show_spectrum) {
         switch_plot(nullptr, nullptr);
     }
+    if (EditBar() == nullptr) {
+        FindName(L"RangeTools");
+        FindName(L"EditBar");
+        const auto parameter_changed = [this](auto&&, auto&&) {
+            stop_audition();
+            update_effect();
+        };
+        Peak().ValueChanged(parameter_changed);
+        Semitones().ValueChanged(parameter_changed);
+        Cents().ValueChanged(parameter_changed);
+    }
     _editing = visible;
     EditBar().Visibility(visible ? Visibility::Visible : Visibility::Collapsed);
     EditButton().Content(box_value(visible ? L"Done" : L"Edit"));

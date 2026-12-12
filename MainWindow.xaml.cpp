@@ -86,34 +86,25 @@ std::wstring_view state_text(sounddesk::PlaybackState state) {
 
 }
 
-MainWindow::MainWindow() : MainWindow(std::wstring{}) {}
+MainWindow::MainWindow() : MainWindow(std::make_shared<Startup>()) {}
 
-MainWindow::MainWindow(std::wstring initial_file) : _player(refresh_callback()), _waveform(refresh_callback()) {
-    // Let Windows audio setup and decoding overlap construction of the XAML tree.
-    _player.visualize(false);
-    if (initial_file.empty() == false) {
-        start_file(std::move(initial_file));
-    }
+MainWindow::MainWindow(std::shared_ptr<Startup> startup)
+    : _startup(std::move(startup)), _player(_startup->player), _waveform(_startup->waveform), _ui_error(_startup->error) {
     InitializeComponent();
-    const auto parameter_changed = [this](auto&&, auto&&) {
-        stop_audition();
-        update_effect();
-    };
-    Peak().ValueChanged(parameter_changed);
-    Semitones().ValueChanged(parameter_changed);
-    Cents().ValueChanged(parameter_changed);
-    check_hresult(m_inner.as<IWindowNative>()->get_WindowHandle(&_hwnd));
-    ExtendsContentIntoTitleBar(true);
-    SetTitleBar(TitleArea());
+}
+
+void MainWindow::attach(const Window& window) {
+    check_hresult(window.as<IWindowNative>()->get_WindowHandle(&_hwnd));
+    _app_window = window.AppWindow();
+    update_icons();
     const auto scale = GetDpiForWindow(_hwnd) / 96.0;
-    AppWindow().Resize({static_cast<int>(900 * scale), static_cast<int>(570 * scale)});
+    _app_window.Resize({static_cast<int>(900 * scale), static_cast<int>(570 * scale)});
     Root().ActualThemeChanged([this](auto&&, auto&&) { update_colors(); });
-    TitleText().RegisterPropertyChangedCallback(TextBlock::ForegroundProperty(),
-        [this](const DependencyObject&, const DependencyProperty&) { update_colors(); });
     update_colors();
     Root().Loaded([this](auto&&, auto&&) {
         const auto root = Root().XamlRoot();
-        const auto update_stroke = [this](const XamlRoot& source, const XamlRootChangedEventArgs&) {
+        const auto update_stroke = [this](const Microsoft::UI::Xaml::XamlRoot& source, const XamlRootChangedEventArgs&) {
+            update_icons();
             const double thickness = 1.0 / source.RasterizationScale();
             WaveformLeft().StrokeThickness(thickness);
             WaveformRight().StrokeThickness(thickness);
@@ -145,8 +136,6 @@ MainWindow::MainWindow(std::wstring initial_file) : _player(refresh_callback()),
     Root().PreviewKeyUp(handle_space);
 
     using namespace std::chrono_literals;
-    SpectrumFill().Points(PointCollection{});
-    SpectrumLine().Points(PointCollection{});
     WaveformLeft().Points(PointCollection{});
     WaveformRight().Points(PointCollection{});
     _timer = DispatcherQueue().CreateTimer();
@@ -167,20 +156,43 @@ MainWindow::MainWindow(std::wstring initial_file) : _player(refresh_callback()),
     };
     _seek_timer.Tick(finish_slider_seek);
     Seek().AddHandler(UIElement::PointerReleasedEvent(), box_value(Input::PointerEventHandler{finish_slider_seek}), true);
-    _window_changed = AppWindow().Changed([this](auto&&, auto&&) { update_visibility(); });
-    AppWindow().Closing([this](auto&&, const Microsoft::UI::Windowing::AppWindowClosingEventArgs& args) {
+    _window_changed = _app_window.Changed([this](auto&&, auto&&) { update_visibility(); });
+    _app_window.Closing([this](auto&&, const Microsoft::UI::Windowing::AppWindowClosingEventArgs& args) {
         args.Cancel(confirm_discard() == false);
     });
-    Activated([this](auto&&, auto&&) { update_visibility(); });
-    Closed([this](auto&&, auto&&) {
+    window.Activated([this](auto&&, auto&&) { update_visibility(); });
+    window.Closed([this](auto&&, auto&&) {
         _closed = true;
         reset_editor();
         ++_file_request;
         _timer.Stop();
         _seek_timer.Stop();
-        AppWindow().Changed(_window_changed);
+        _app_window.Changed(_window_changed);
         _waveform_scale_changed.revoke();
     });
+
+    std::lock_guard lock(_startup->mutex);
+    _startup->changed = refresh_callback();
+    _startup->activate = [weak = get_weak(), queue = DispatcherQueue()](std::wstring path) {
+        queue.TryEnqueue([weak, path = std::move(path)]() mutable {
+            if (const auto window = weak.get(); window && (window->_closed == false)) {
+                if (IsIconic(window->_hwnd)) {
+                    ShowWindow(window->_hwnd, SW_RESTORE);
+                }
+                if (IsWindowEnabled(window->_hwnd) == FALSE) {
+                    SetForegroundWindow(GetLastActivePopup(window->_hwnd));
+                    return;
+                }
+                SetForegroundWindow(window->_hwnd);
+                if (path.empty() == false) {
+                    window->open_file(std::move(path));
+                }
+            }
+        });
+    };
+    if (_startup->pending.empty() == false) {
+        _startup->activate(std::move(_startup->pending));
+    }
 }
 
 void MainWindow::open_file(std::wstring path) {
@@ -195,16 +207,16 @@ void MainWindow::open_file(std::wstring path) {
     _seek_pending = false;
     _plot_pointer.reset();
     Plot().ReleasePointerCaptures();
-    start_file(std::move(path));
+    _startup->open(std::move(path));
     refresh();
 }
 
-void MainWindow::start_file(std::wstring path) {
+void Startup::open(std::wstring path) {
     try {
-        _player.open(path);
-        _waveform.open(std::move(path));
+        player.open(path);
+        waveform.open(std::move(path));
     } catch (const std::exception&) {
-        _ui_error = L"Could not start playback.";
+        error = L"Could not start playback.";
     }
 }
 
@@ -346,6 +358,11 @@ void MainWindow::switch_plot(const IInspectable&, const RoutedEventArgs&) {
         Plot().ReleasePointerCaptures();
     }
     _show_spectrum = _show_spectrum == false;
+    if (SpectrumLayer() == nullptr) {
+        FindName(L"SpectrumLayer");
+        SpectrumFill().Points(PointCollection{});
+        SpectrumLine().Points(PointCollection{});
+    }
     _timer.Interval(_show_spectrum ? 40ms : 33ms);
     SpectrumLayer().Visibility(_show_spectrum ? Visibility::Visible : Visibility::Collapsed);
     WaveformLayer().Visibility(_show_spectrum ? Visibility::Collapsed : Visibility::Visible);
@@ -634,17 +651,28 @@ void MainWindow::update_timeline(double position) {
     }
 }
 
+void MainWindow::update_icons() {
+    const UINT dpi = GetDpiForWindow(_hwnd);
+    if (dpi == _icon_dpi) {
+        return;
+    }
+    _icon_dpi = dpi;
+    const auto set_icon = [this, dpi](Icon& icon, WPARAM kind, int metric) {
+        const int size = GetSystemMetricsForDpi(metric, dpi);
+        const auto image = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1),
+            IMAGE_ICON, size, size, 0));
+        if (image != nullptr) {
+            SendMessageW(_hwnd, WM_SETICON, kind, reinterpret_cast<LPARAM>(image));
+            icon.reset(image);
+        }
+    };
+    set_icon(_small_icon, ICON_SMALL, SM_CXSMICON);
+    set_icon(_large_icon, ICON_BIG, SM_CXICON);
+}
+
 void MainWindow::update_colors() {
     const BOOL dark = Root().ActualTheme() == ElementTheme::Dark;
     DwmSetWindowAttribute(_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
-    if (const auto brush = TitleText().Foreground().try_as<SolidColorBrush>()) {
-        const auto color = brush.Color();
-        const auto title_bar = AppWindow().TitleBar();
-        title_bar.ButtonForegroundColor(color);
-        title_bar.ButtonInactiveForegroundColor(color);
-        title_bar.ButtonHoverForegroundColor(color);
-        title_bar.ButtonPressedForegroundColor(color);
-    }
 }
 
 void MainWindow::resize_plot(const IInspectable&, const SizeChangedEventArgs&) {
@@ -673,8 +701,8 @@ void MainWindow::draw_axes() {
     const auto children = Axes().Children();
     children.Clear();
     const auto resources = Application::Current().Resources();
-    const auto line_style = resources.Lookup(box_value(L"PlotGridLineStyle")).as<Style>();
-    const auto label_style = resources.Lookup(box_value(L"PlotAxisLabelStyle")).as<Style>();
+    const auto line_style = resources.Lookup(box_value(L"PlotGridLineStyle")).as<Microsoft::UI::Xaml::Style>();
+    const auto label_style = resources.Lookup(box_value(L"PlotAxisLabelStyle")).as<Microsoft::UI::Xaml::Style>();
     auto grid_line = [&](double x1, double y1, double x2, double y2) {
         Shapes::Line line;
         line.Style(line_style);

@@ -3,6 +3,19 @@ param([string] $Launcher = (Join-Path $PSScriptRoot '..\build\packages\SoundDesk
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class PlayerWindow {
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+    public static bool HasIcons(IntPtr hwnd) {
+        const uint WM_GETICON = 0x007F;
+        return SendMessage(hwnd, WM_GETICON, IntPtr.Zero, IntPtr.Zero) != IntPtr.Zero
+            && SendMessage(hwnd, WM_GETICON, new IntPtr(1), IntPtr.Zero) != IntPtr.Zero;
+    }
+}
+'@
 
 function Wait-ForCondition([scriptblock] $Condition) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -23,6 +36,13 @@ function Invoke-PlayerControl([string] $Id) {
     (Find-PlayerControl $Id).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
+function Start-TestPlayer([string] $Path) {
+    $directory = if ([IO.Path]::IsPathRooted($Path)) { $PSScriptRoot } else { $folder }
+    $bootstrap = Start-Process -FilePath $Launcher -ArgumentList ('"' + $Path + '"') -WorkingDirectory $directory -PassThru
+    if (-not $bootstrap.WaitForExit(15000) -or $bootstrap.ExitCode) { throw 'Launcher failed' }
+    return $bootstrap.Id
+}
+
 function New-TestTrack([string] $Seconds) {
     & ffmpeg.exe -v error -f lavfi -i 'anullsrc=r=48000:cl=stereo' -t $Seconds -metadata 'title=Embedded title' -y $file
     if ($LASTEXITCODE) { throw 'Could not generate test audio' }
@@ -36,6 +56,7 @@ function Find-SelectedTrack {
     }
 }
 
+if (Get-Process -Name SoundDesk -ErrorAction Ignore) { throw 'Close Sound Desk before running the file activation test.' }
 $folder = (New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString('N')))).FullName
 $file = Join-Path $folder ("Mix, " + [char]0x0407 + " & take 1.wav")
 $moved = Join-Path $folder 'moved.wav'
@@ -45,13 +66,13 @@ $previous = @($shell.Windows() | ForEach-Object { $_.HWND })
 $player = $null
 try {
     New-TestTrack 1
-    $bootstrap = Start-Process -FilePath $Launcher -ArgumentList ('"' + $file + '"') -PassThru
-    if (-not $bootstrap.WaitForExit(15000) -or $bootstrap.ExitCode) { throw 'Launcher failed' }
-    $child = Get-CimInstance Win32_Process -Filter "Name='SoundDesk.exe' AND ParentProcessId=$($bootstrap.Id)"
+    $launcherId = Start-TestPlayer $file
+    $child = Get-CimInstance Win32_Process -Filter "Name='SoundDesk.exe' AND ParentProcessId=$launcherId"
     $player = Get-Process -Id $child.ProcessId
     Wait-ForCondition { $player.Refresh(); $player.MainWindowHandle -ne 0 }
     $window = [Windows.Automation.AutomationElement]::FromHandle($player.MainWindowHandle)
     Wait-ForCondition { (Find-PlayerControl 'PlayerStatus').Current.Name -eq 'Finished' }
+    if (-not [PlayerWindow]::HasIcons($player.MainWindowHandle)) { throw 'Missing small or large window icon' }
     if ((Find-PlayerControl 'TrackTitle').Current.Name -ne 'Embedded title') { throw 'Missing test metadata' }
     $loop = (Find-PlayerControl 'Loop').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
     if ($loop.Current.ToggleState -ne 'Off') { throw 'Loop should start off' }
@@ -109,6 +130,15 @@ try {
     $loop.Toggle()
     Wait-ForCondition { (Find-PlayerControl 'PlayerStatus').Current.Name -eq 'Finished' }
     'Looping through a rename, paused seeking, short clips and stopping at the end passed.'
+
+    Invoke-PlayerControl 'Edit'
+    Wait-ForCondition { (Find-PlayerControl 'Preview').Current.IsEnabled }
+    Invoke-PlayerControl 'Edit'
+    [void](Start-TestPlayer $moved)
+    Wait-ForCondition { $range.Current.Maximum -eq 16 -and (Find-PlayerControl 'PlayerStatus').Current.Name -eq 'Playing' }
+    [void](Start-TestPlayer ([IO.Path]::GetFileName($file)))
+    Wait-ForCondition { $range.Current.Maximum -eq 0.25 -and (Find-PlayerControl 'PlayerStatus').Current.Name -eq 'Finished' }
+    'First editor use and subsequent file activations in the original window passed.'
 } finally {
     if ($player -and -not $player.HasExited) {
         [void]$player.CloseMainWindow()

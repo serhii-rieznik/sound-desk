@@ -65,6 +65,7 @@
   <ItemDefinitionGroup>
     <ClCompile>
       <LanguageStandard>stdcpp20</LanguageStandard>
+      <PreprocessorDefinitions>DISABLE_XAML_GENERATED_MAIN;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <WarningLevel>Level4</WarningLevel>
       <SDLCheck>true</SDLCheck>
       <PrecompiledHeader>Use</PrecompiledHeader>
@@ -96,7 +97,7 @@
     </Reference>
     <None Include="Package.appxmanifest" />
     <Manifest Include="app.manifest" />
-    <ResourceCompile Include="SoundDesk.rc" Condition="'$(WindowsPackageType)' == 'None'" />
+    <ResourceCompile Include="SoundDesk.rc" />
     <ApplicationDefinition Include="App.xaml" />
     <Page Include="MainWindow.xaml" />
     <Midl Include="MainWindow.idl" />

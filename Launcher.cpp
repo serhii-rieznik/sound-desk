@@ -1,10 +1,12 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <shellapi.h>
 #include <shlobj.h>
 
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -46,6 +48,20 @@ fs::path local_app_data() {
 
 std::wstring quoted(const fs::path& path) {
     return L"\"" + path.native() + L"\"";
+}
+
+std::wstring player_arguments(const wchar_t* arguments) {
+    // The running player can have a different working directory from this launcher.
+    int count = 0;
+    LPWSTR* paths = CommandLineToArgvW(GetCommandLineW(), &count);
+    const std::unique_ptr<LPWSTR, decltype(&LocalFree)> guard(paths, LocalFree);
+    if ((paths != nullptr) && (count == 2) && (paths[1][0] != L'\0')) {
+        const fs::path path(paths[1]);
+        if (path.is_relative()) {
+            return quoted(fs::absolute(path));
+        }
+    }
+    return arguments;
 }
 
 Process launch(const fs::path& executable, std::wstring arguments, DWORD flags) {
@@ -157,7 +173,7 @@ fs::path prepare_player() {
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int) {
     try {
         const auto player = prepare_player();
-        const auto process = launch(player, arguments, 0);
+        const auto process = launch(player, player_arguments(arguments), 0);
         return 0;
     } catch (const std::exception& error) {
         MessageBoxA(nullptr, error.what(), "Sound Desk", MB_OK | MB_ICONERROR);
